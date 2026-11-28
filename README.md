@@ -2,7 +2,7 @@
 
 Keycloak over HTTPS with its own PostgreSQL database. The package initializes empty state, reconstructs from a configured backup and performs supported native migrations.
 
-These procedures select the published **v1alpha2 prerelease `0.9.0-dev.7`**. Its [release record](https://github.com/bartlapp/bartl-keycloak/releases/tag/v0.9.0-dev.7) contains the accepted profile, public-installation evidence and material limits, including unresolved historical startup failures. This is not a stable release. Stable `0.8.0` uses a different API; use its matching instructions rather than applying this procedure to it.
+These procedures explicitly select **v1alpha2 prerelease `0.9.0-dev.7`**, not a stable release. Check its [release record](https://github.com/bartlapp/bartl-keycloak/releases/tag/v0.9.0-dev.7) for supported profile, qualification and consequential limits before selecting it. Packages using another API require their matching release-specific instructions.
 
 - [Prerequisites](#prerequisites)
 - [Install a new deployment](#install-a-new-deployment)
@@ -18,6 +18,8 @@ These procedures select the published **v1alpha2 prerelease `0.9.0-dev.7`**. Its
 Use workstation Bash with the [operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#check-the-workstation). Run the commands on the workstation unless a step names another location.
 
 Start with a cluster prepared through the [K3s base installation](https://github.com/bartlapp/base-k3s/blob/main/README.md), or prepare [supplied access to a compatible cluster](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#use-supplied-cluster-access).
+
+The supplied cluster must provide a default persistent StorageClass, Traefik with its Middleware CRD, preserved client source addresses and enforced NetworkPolicy. Managed TLS additionally requires cert-manager with its CRDs and reachable HTTP-01 validation on port 80; otherwise supply the certificate and key as described below. Ensure capacity for the configured database volume, an equally sized capture volume and application/worker resources before installation. Recovery also requires the [target isolation prerequisites](RECOVERY.md#3-prepare-independent-target-access-storage-and-credentials).
 
 Directory entry selects retained context; chart acquisition remains explicit.
 
@@ -79,6 +81,7 @@ export RELEASE=keycloak
 export PACKAGE=keycloak
 
 yq -e '.deployments[strenv(DEPLOYMENT)] == null' "$VALUES" >/dev/null
+yq -e '.services[strenv(INSTANCE)] == null' "$VALUES" >/dev/null
 yq -e '.packages[strenv(PACKAGE)] == null or
   (.packages[strenv(PACKAGE)].version == strenv(PACKAGE_VERSION) and
    .packages[strenv(PACKAGE)].chart == "oci://ghcr.io/bartlapp/bartl-keycloak")' "$VALUES" >/dev/null

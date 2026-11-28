@@ -445,7 +445,7 @@ jq -e --arg issuer "$KC_URL/realms/master" '.issuer == $issuer' "$INSTALL_DIR/re
 
 The HTTPS probe allows the ingress controller to apply the new route after application reconciliation. It still requires trusted TLS and HTTP success; persistent failure blocks acceptance.
 
-Require current-generation Ready, trusted TLS and unchanged issuer. From the allowed address, log in with the retained administrator in a fresh browser session. From an independent ordinary address, verify ordinary login and administration denial, also with forged forwarding headers. Check restored realm/client/user IDs and agreed login behavior including MFA/OIDC/PKCE where configured. Check ClusterIP-only service exposure, no alternate Ingress/NodePort path and denied direct Pod/Service access from the independent client.
+Require current-generation Ready, trusted TLS and unchanged issuer. From the allowed address, log in with the retained administrator in a fresh browser session. From an independent ordinary address, verify ordinary login and administration denial. Check restored realm/client/user IDs and agreed login behavior including MFA/OIDC/PKCE where configured. Check ClusterIP-only service exposure, no alternate Ingress/NodePort path and denied direct Pod/Service access from the independent client. Additional forged-forwarding and bypass probes belong to [maintainer qualification](DESIGN.md#replacement-migration-harness).
 
 Inspect outbound isolation using native resources:
 

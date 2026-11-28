@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Disposable single-node receiver; invoke with Bash from the repository root.
+# Disposable single-node qualification receiver, not independent backup storage.
+# Select the deployment through its approved direnv selector, then invoke with
+# Bash from this repository root. This creates synthetic fixture resources.
 set -euo pipefail
-: "${VALUES:?Source the installation connection.env first}" "${DEPLOYMENT:?}"
+: "${VALUES:?Select the retained installation context first}" "${DEPLOYMENT:?}"
 command -v yq >/dev/null
 export DEPLOYMENT
 INSTANCE=$(yq -er '.deployments[strenv(DEPLOYMENT)].instance' "$VALUES")

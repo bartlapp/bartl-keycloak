@@ -7,3 +7,5 @@ For coordinated local work, follow the sibling [bartl-app entry point](../bartl-
 Identify the governing revision and relevant local changes. Honor a requested exact revision, resolve conflicting versions before implementation, and do not switch branches automatically. Unpublished local guidance does not establish public package availability or qualification.
 
 This is the maintained public product source. Keep internal steering, installation-specific records, protected inputs and raw qualification output in private carriers, not this repository or its history. Publish selected artifact identities, outcomes and limits in the product's release/integration record. Historical private repositories are archives, not parallel development or documentation branches.
+
+Follow the shared [documentation ownership rule](../bartl-app/AGENTS.md#documentation-ownership); when the sibling checkout is unavailable, use its [public source](https://github.com/bartlapp/bartl-app/blob/main/AGENTS.md#documentation-ownership).
