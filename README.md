@@ -2,7 +2,7 @@
 
 Keycloak over HTTPS with its own PostgreSQL database. The package initializes empty state, reconstructs from a configured backup and performs supported native migrations.
 
-These procedures explicitly select **v1alpha2 prerelease `0.9.0-dev.7`**, not a stable release. Check its [release record](https://github.com/bartlapp/bartl-keycloak/releases/tag/v0.9.0-dev.7) for supported profile, qualification and consequential limits before selecting it. Packages using another API require their matching release-specific instructions.
+These procedures require `keycloak.bartl.sh/v1alpha2`. New installations resolve the latest stable chart once and retain its exact version; resumption and operation reuse that selection. The acquired chart must pass the API check below before installation. If the latest stable chart uses another API, this walkthrough is blocked pending a compatible stable release; do not substitute a prerelease or apply these instructions to the older API. [Release records](https://github.com/bartlapp/bartl-keycloak/releases) own version-specific qualification and limits.
 
 - [Prerequisites](#prerequisites)
 - [Install a new deployment](#install-a-new-deployment)
@@ -48,7 +48,7 @@ umask 077
 
 ### Obtain the release
 
-The registry path explicitly selects `0.9.0-dev.7`; Helm's unversioned latest selection excludes prereleases and still selects the older stable API. For an unpublished qualification candidate only, supply its verified archive through `CHART_ARCHIVE` instead. Ordinary operation uses the recorded installed version.
+The registry command resolves the latest stable chart, excluding prereleases. Its API check is a delivery prerequisite, not permission to fall back to a development release. For an unpublished qualification candidate only, supply its verified archive through `CHART_ARCHIVE` instead. Retain the resolved version below; do not resolve latest again during the operation or on resumption.
 
 ```bash
 mkdir -p "$WORK_DIR/packages"
@@ -56,7 +56,7 @@ CHART_STAGE=$(mktemp -d "$WORK_DIR/packages/.keycloak.XXXXXX")
 if [ -n "${CHART_ARCHIVE:-}" ]; then
   tar -xzf "$CHART_ARCHIVE" -C "$CHART_STAGE"
 else
-  helm pull oci://ghcr.io/bartlapp/bartl-keycloak --version 0.9.0-dev.7 --untar --untardir "$CHART_STAGE"
+  helm pull oci://ghcr.io/bartlapp/bartl-keycloak --untar --untardir "$CHART_STAGE"
 fi
 helm show chart "$CHART_STAGE/bartl-keycloak" |
   yq -e '.annotations."keycloak.bartl.sh/supported-api" == "keycloak.bartl.sh/v1alpha2"' >/dev/null
