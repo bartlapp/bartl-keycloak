@@ -72,7 +72,7 @@ async function install(ns,{backup=false,route=true,chart=cfg.baselineChart,repli
   const resource=JSON.parse(run('yq',['-o=json','.'],rendered));resource.metadata.namespace=ns;resource.spec.running=running;resource.spec.application??={};resource.spec.application.replicas=replicas;
   run('kubectl',['--kubeconfig',cfg.kubeconfig,'create','-f','-'],JSON.stringify(resource));
  }
- run('helm',['install','keycloak',chart,'--kubeconfig',configFor(ns),'-n',ns,'-f',candidate?installationFile(ns):path.join(state,ns+'-values.json'),'--wait=legacy','--timeout','10m']);
+ run('helm',['install','keycloak',chart,...(candidate?['--server-side=false']:[]),'--kubeconfig',configFor(ns),'-n',ns,'-f',candidate?installationFile(ns):path.join(state,ns+'-values.json'),'--wait=legacy','--timeout','10m']);
  return candidate&&(replicas===0||!running)?app(ns):ready(ns);
 }
 async function token(form){const response=await fetch(base+`/realms/${form.realm||realm}/protocol/openid-connect/token`,{method:'POST',body:new URLSearchParams(Object.fromEntries(Object.entries(form).filter(([key])=>key!=='realm')))});const body=await response.json();assert(response.ok,'token HTTP '+response.status+' '+body.error);return body}

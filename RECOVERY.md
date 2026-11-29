@@ -97,6 +97,10 @@ SOURCE_KUBECONFIG=$KUBECONFIG
 SOURCE_NAMESPACE=$NS
 SOURCE_API=$(kubectl --context "$KUBE_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
 SOURCE_CR_UID=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o jsonpath='{.metadata.uid}')
+SOURCE_SERVICE_CONFIGURATION=$(SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -o=json \
+  '.services[strenv(SOURCE_INSTANCE)]' "$VALUES")
+SOURCE_STATIC_RETURN=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o json |
+  jq -c '{spec:{ingress:.spec.ingress,backup:.spec.backup}}')
 ```
 
 **Lost or already retired source.** Skip the reachable-source commands. Select the independently retained installation root and source deployment key without contacting it. Set `SOURCE_DIR` to the recovered database/repository inputs and backup receipt; it need not contain a usable source context. For the ordinary example:
@@ -434,7 +438,7 @@ Confirm retirement of every source write path, including a returning predecessor
 ```bash
 yq -i '.operations.deployments[strenv(DEPLOYMENT)].ingressEnabled = true' "$VALUES"
 helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" \
-  --force-conflicts --reset-values -f "$VALUES" --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout 10m
+  --server-side=false --reset-values -f "$VALUES" --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout 10m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait keycloakapplication/keycloak --for=condition=Ready --timeout=10m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o yaml
 curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 2 \
@@ -495,7 +499,7 @@ yq -i '
   .operations.deployments[strenv(DEPLOYMENT)].backupSuspend = false
 ' "$VALUES"
 helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" \
-  --force-conflicts --reset-values -f "$VALUES" --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout 10m
+  --server-side=false --reset-values -f "$VALUES" --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout 10m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait keycloakapplication/keycloak --for=condition=Ready --timeout=10m
 ```
 
@@ -581,13 +585,11 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,jobs
 
 Confirm target stop, no unresolved work and withdrawal of its production effects before starting the source.
 
-Restore the source's service-version assertion, if present:
+Restore the source's retained service configuration, including its version assertion and access settings, before returning:
 
 ```bash
-if [ -n "$SOURCE_SERVICE_RELEASE" ]; then
-  SOURCE_SERVICE_RELEASE="$SOURCE_SERVICE_RELEASE" yq -i \
-    '.services[strenv(INSTANCE)].release = strenv(SOURCE_SERVICE_RELEASE)' "$VALUES"
-fi
+SOURCE_SERVICE_CONFIGURATION="$SOURCE_SERVICE_CONFIGURATION" SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -i \
+  '.services[strenv(SOURCE_INSTANCE)] = env(SOURCE_SERVICE_CONFIGURATION)' "$VALUES"
 ```
 
 Explicitly enter the retained source deployment directory, not the example default deployment:
@@ -622,4 +624,16 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" wait keycloakapplication/keycloak --f
 An incompatible source CRD remains on its original cluster.
 
 Return the hostname to the source ingress address if different. Verify trusted TLS, current-generation Ready and useful behavior under restriction before reopening access and schedules. A lost source without independent access is not a fallback.
+
+After that restricted acceptance and authorization to reopen the source, explicitly restore the source's original access and backup settings captured before withdrawal. An unchanged Helm reapplication does not undo these direct CR edits:
+
+```bash
+kubectl --context "$KUBE_CONTEXT" -n "$NS" patch keycloakapplication/keycloak \
+  --type=merge -p "$SOURCE_STATIC_RETURN"
+kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o json |
+  jq -e --argjson expected "$SOURCE_STATIC_RETURN" \
+    '.spec.ingress == $expected.spec.ingress and .spec.backup == $expected.spec.backup'
+```
+
+Runtime intent remains the explicit start selected above. The retained source configuration and the direct temporary edits now have separate, explicit return paths; neither Helm reapplication nor Helm rollback substitutes for them.
 

@@ -295,7 +295,7 @@ helm template "$RELEASE" "$CHART" --namespace "$NS" -f "$VALUES" \
 Install the chart without rewriting the precreated runtime intent:
 
 ```bash
-helm install "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" \
+helm install "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" \
   -f "$VALUES" --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout 10m
 if yq -e '.services[strenv(INSTANCE)].endpoints.https.tlsManaged' "$INSTALL_DIR/connections.yaml" >/dev/null; then
   kubectl --context "$KUBE_CONTEXT" -n "$NS" wait "certificate/$TLS_SECRET" \
@@ -396,15 +396,17 @@ Continue with the selected operation.
 
 This is same-release static configuration, not a package upgrade. [Resume the deployment](#resume-an-existing-deployment), edit only static fields, then [prepare its recorded chart](#prepare-the-recorded-chart-for-helm-operations). The chart omits runtime intent; an intentional stop and selected replica count remain owned by the CR.
 
+For a release created with SSA, follow the shared [same-version transition procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/how-to-bartlize.md#change-an-existing-ssa-release-to-client-side-updates) with `APPLICATION=keycloakapplication/keycloak` before its first client-side static upgrade.
+
 ```bash
 helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" \
-  --force-conflicts --reset-values -f "$VALUES" --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout 10m
+  --server-side=false --reset-values -f "$VALUES" --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout 10m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o yaml
 ```
 
 For enabled serving intent, require current-generation Ready and useful behavior. For intentional whole-application stop, require current-generation Stopped instead. Do not wait for Ready on a stopped application. Package changes use [replacement](RECOVERY.md), never in-place upgrade.
 
-`--force-conflicts` transfers the chart's static fields from the initial `kubectl create` field manager to Helm. The chart must continue to omit runtime fields; this flag does not authorize replacing runtime intent.
+Helm uses client-side updates: changed static values and removals are patched from the previous release manifest; fields absent from both manifests, including runtime intent, remain untouched. Release labels and annotations permit adoption, not a transfer of Kubernetes field-manager ownership. This command also changes an existing SSA release to client-side updates; it does not repair previously retained omissions or arbitrary direct edits. Compare the live CR with the rendered static configuration before that transition. Keep deliberate recovery edits and their explicit restoration separate; exclude concurrent configuration changes during recovery.
 
 ### Restart Keycloak
 
@@ -507,7 +509,7 @@ Retain operator access to the backed-up realm independently for post-recovery ac
 
 ```bash
 helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" \
-  --force-conflicts --reset-values -f "$VALUES" --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout 10m
+  --server-side=false --reset-values -f "$VALUES" --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout 10m
 ```
 
 ### Capture a backup

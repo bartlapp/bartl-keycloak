@@ -67,7 +67,7 @@ function intent(ns, settings) {
 }
 function staticApply(ns){
   run('helm',['upgrade','keycloak',cfg.chart,'--kubeconfig',cfg.kubeconfig,'-n',scope(ns),
-    '--force-conflicts','--reset-values','-f',installationFile(ns),'--wait=legacy','--timeout','10m']);
+    '--server-side=false','--reset-values','-f',installationFile(ns),'--wait=legacy','--timeout','10m']);
 }
 const backupConfig = {repository,readerSecret:'keycloak-backup-reader',writerSecret:'keycloak-backup-writer',schedule:'0 2 * * *',timeZone:'Etc/UTC',suspend:true};
 async function install(ns,{backup=true,replicas=1,running=true,identity='kc-a4',instance='keycloak',route=false,readerPassword=secrets.reader,bootstrap=true,repo=repository}={}) {
@@ -99,7 +99,7 @@ async function install(ns,{backup=true,replicas=1,running=true,identity='kc-a4',
   resource.spec.application??={};
   resource.spec.application.replicas=replicas;
   run('kubectl',['--kubeconfig',cfg.kubeconfig,'create','-f','-'],JSON.stringify(resource));
-  run('helm',['install','keycloak',cfg.chart,'--kubeconfig',cfg.kubeconfig,'-n',ns,'-f',file,'--wait=legacy','--timeout','10m']);
+  run('helm',['install','keycloak',cfg.chart,'--server-side=false','--kubeconfig',cfg.kubeconfig,'-n',ns,'-f',file,'--wait=legacy','--timeout','10m']);
   return ns;
 }
 async function backup(ns, label) {
