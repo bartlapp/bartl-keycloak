@@ -15,7 +15,7 @@ umask 077
 
 ## Recover or replace a deployment
 
-Recover or replace on independent storage with the selected exact v1alpha2 package. The package restores the latest matching complete point and performs supported native migration automatically. Before interruption, have target capacity, the target artifact, protected inputs, usable backup history and a way to retire the source. The installation's operating agreement supplies interruption, data-loss and acceptance limits.
+Recover or replace on independent storage with the selected exact v1alpha2 package. The package restores the latest matching complete point and performs supported native migration automatically. Have target capacity, the target artifact, protected inputs and usable backup history available; for planned replacement, prepare these before interruption. The operator arranges source isolation and production cutover. The installation's operating agreement supplies interruption, data-loss and acceptance limits.
 
 | Recovery input | Supported contract |
 | --- | --- |
@@ -41,9 +41,9 @@ Choose the starting mode:
 | Starting condition | Source handling |
 | --- | --- |
 | Reachable source | Resume it as described below, capture final writes with PostgreSQL running, then retire all source processes. |
-| Lost or already retired source | Use independently retained inputs and a verified recovery point; prevent a returning predecessor from resuming production work. |
+| Lost or already retired source | Use independently retained inputs and a verified recovery point, without contacting the source. The operator keeps a returning source isolated from production. |
 
-Unreachability and DNS changes do not retire a source. This procedure covers planned replacement under exclusive Kubernetes administrative control and confirmed process termination, with ordinary users denied Kubernetes workload/CR mutation. Before starting, disable or pause every external reconciler, GitOps pipeline or scheduled script that could restart either placement; retain that exclusion until disposal. If these privileges or controls are unavailable, stop activation. This package does not supply provider-loss fencing: lost-source activation requires an already documented and independently enforceable dependency/infrastructure retirement interface. If none exists, target preparation is possible but activation is blocked.
+The operator owns source isolation and production activation, including disaster recovery, under the contract's [responsibility boundaries](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#responsibility-boundaries) and [service authority and promotion](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#service-authority-and-promotion). Unreachability and DNS changes do not isolate a source. The reachable-source commands below assume Kubernetes administrative control and confirmed process termination, with ordinary users denied Kubernetes workload/CR mutation. Disable or pause external reconcilers, GitOps pipelines and scheduled scripts that could undo the selected stop intent. For a lost source, use the operator's infrastructure/dependency isolation measures; the target reconstructs independently and does not discover, contact, retire or prove exclusion of the predecessor. If source isolation is unresolved, keep production activation blocked, not independent target reconstruction.
 
 For secondary recovery, use that repository's URL, credentials, encryption key and full **destination** snapshot ID (also after `restic copy`). Verify the matching point before reconstruction; lookup or integrity errors stop startup.
 
@@ -208,7 +208,7 @@ The supported package's native NetworkPolicy limits Keycloak egress to its own P
 
 #### 2. Capture final writes and retire a reachable source
 
-For a lost or retired source with independently enforced retirement, continue at [Prepare independent target access](#3-prepare-independent-target-access-storage-and-credentials). Otherwise, exclude concurrent Helm and manual backup operations during handover.
+For a lost or already retired source, skip these source commands and continue at [Prepare independent target access](#3-prepare-independent-target-access-storage-and-credentials); the operator handles source isolation independently. For a reachable source, exclude concurrent Helm and manual backup operations during handover.
 
 The source is still selected. For a v1alpha2 source, suspend schedules/withdraw access using its durable static CR settings, then reduce only Keycloak:
 
@@ -367,7 +367,7 @@ The target ingress must preserve real client addresses for restricted acceptance
 
 #### 4. Route DNS, install and inspect reconstruction
 
-With source retirement enforced, discover the target ingress address:
+For this production-hostname routing sequence, the operator first confirms source isolation. The package's reconstruction itself does not require predecessor access or exclusion proof. Discover the target ingress address:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$INGRESS_NAMESPACE" get service traefik -o wide
@@ -433,7 +433,7 @@ Compare source and target PVC UIDs and backing PVs; they must be independent. Ch
 
 #### 5. Accept under restricted access
 
-Confirm retirement of every source write path, including a returning predecessor. Then enable the target's administrator-restricted route:
+The operator confirms source isolation through the chosen source or infrastructure controls before enabling the target's administrator-restricted route. Target Ready does not establish that isolation:
 
 ```bash
 yq -i '.operations.deployments[strenv(DEPLOYMENT)].ingressEnabled = true' "$VALUES"
@@ -507,6 +507,8 @@ Verify current-generation Ready and normal client access. Record the active depl
 
 #### Interrupted cutover and a returning source
 
+These are operator observations and actions for an actual interrupted cutover or returning source, not additional package qualification cases. They do not replace the operator's infrastructure/dependency isolation measures or make the target responsible for proving predecessor exclusion.
+
 After any lost acknowledgement, do not infer which generation is active from DNS or a local receipt. Re-enter each reachable deployment's approved selector and inspect the live CR UID, `spec.running`, replica intent, ingress, component Pods and native Jobs; compare its recorded API and PVC/PV identities. Inspect authoritative DNS and actual allowed/denied HTTPS paths. Keep the old source stopped and its controller at zero. Enter `TARGET_DIR` and wait for its selector to load at the next prompt.
 
 If the shell was lost, select the already recorded target deployment, not a new placement. Derive its directory from the retained installation record:
@@ -565,7 +567,7 @@ kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$SOURCE_CONTEXT" -n "$SOURC
 kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$SOURCE_CONTEXT" -n "$SOURCE_NAMESPACE" get pods,jobs,ingresses
 ```
 
-Its retained whole-stop intent must already exclude component/worker execution even if the host/controller returns. If any source execution or effect is observed, isolate its production dependency credentials/access through the already approved infrastructure/dependency interfaces and stop target activation until authority is resolved. For an older source, do not restart its controller: repeat the recorded controller-then-database retirement commands and keep all restart automation excluded. Without usable source access or independently prepared enforcement, stop activation and report the missing retirement capability; this runbook does not manufacture provider-loss authority.
+Check the source's retained whole-stop intent and actual component/worker termination; a stop request alone is not confirmation. If any source execution or effect is observed, the operator isolates its production dependency credentials/access through the approved infrastructure/dependency interfaces and stops target activation until authority is resolved. For an older source, do not restart its controller: repeat the recorded controller-then-database retirement commands and keep all restart automation excluded. If source access is unavailable, the operator uses independent isolation measures rather than treating these Kubernetes commands or target status as proof of exclusion.
 
 #### Failure and bounded return to the source
 
