@@ -92,6 +92,7 @@ func ReadRecovery(ctx context.Context, conn *pgx.Conn, binding string) (*Recover
 	if err := conn.QueryRow(ctx, "SELECT coalesce(shobj_description(oid,'pg_database'),''),oid::text FROM pg_database WHERE datname=current_database()").Scan(&comment, &identity); err != nil {
 		return nil, err
 	}
+	comment, _ = transitionComment(comment)
 	prefix := binding + ":recovery:"
 	if !strings.HasPrefix(comment, prefix) {
 		return nil, nil

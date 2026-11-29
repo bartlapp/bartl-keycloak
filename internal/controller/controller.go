@@ -228,6 +228,33 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	if handled, recoveryResult, recoveryErr := r.recovery(ctx, a, pvc, binding, conn, observation, dep, exists); handled {
 		return recoveryResult, recoveryErr
 	}
+	if observation.Classification == "Transition" {
+		// Native data admission is independent of package/resource adoption.
+		// Reuse the restored-data boundary, including drainage and sticky failure.
+		if previous := pvc.Annotations[recoveryExecutionAnnotation]; previous != "" && previous != native.ExistingTransitionID && observation.Reason == "SupportedNativeTransitionRequired" {
+			record, err := native.ReadRecovery(dbctx, conn, binding)
+			if err != nil || record == nil || record.Phase != "Complete" || record.OperationID != previous {
+				return fail("Incomplete", "NativeTransitionBindingRefused", "Previous exclusive startup has no matching completed native evidence")
+			}
+			if err := r.annotateRecovery(ctx, pvc, recoveryExecutionAnnotation, ""); err != nil {
+				return result, err
+			}
+		}
+		if pvc.Annotations[establishedAnnotation] != "" {
+			if err := r.annotateRecovery(ctx, pvc, establishedAnnotation, ""); err != nil {
+				return result, err
+			}
+		}
+		transitionFail := func(reason string, cause error) (bool, ctrl.Result, error) {
+			if err := r.annotateRecovery(ctx, pvc, startupFailureAnnotation, reason+": "+cause.Error()); err != nil {
+				return true, ctrl.Result{}, err
+			}
+			result, err := fail("Incomplete", reason, cause.Error())
+			return true, result, err
+		}
+		_, transitionResult, transitionErr := r.nativeStartup(ctx, a, pvc, binding, conn, dep, exists, native.ExistingTransitionID, transitionFail)
+		return transitionResult, transitionErr
+	}
 	if a.Spec.Application.Replicas == 0 {
 		if err := r.routing(ctx, a); err != nil {
 			return refuse("RoutingRefused", err)

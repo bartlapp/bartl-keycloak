@@ -97,6 +97,114 @@ func TestNativeStartupObservation(t *testing.T) {
 			}
 		})
 	}
+	for _, path := range []string{"existing", "restored", "existing-after-recovery"} {
+		t.Run("transition-"+path, func(t *testing.T) {
+			record := RecoveryRecord{
+				OperationID: "operation", Phase: "Restored", Binding: binding,
+				DatabaseIdentity: observed.Identity, Installation: "qualification", Instance: "instance",
+				ApplicationUID: "application", PVCUID: "pvc", RepositoryID: strings.Repeat("a", 64),
+				SnapshotID: strings.Repeat("b", 64), DumpSHA256: strings.Repeat("c", 64), DumpBytes: 123,
+			}
+			operationID, classification := ExistingTransitionID, "Transition"
+			base := binding + ":established"
+			if path == "restored" {
+				operationID, classification = record.OperationID, "Restored"
+				base = recoveryComment(&record)
+			}
+			if path == "existing-after-recovery" {
+				record.Phase, record.StartupStarted = "Complete", true
+				base = recoveryComment(&record)
+			}
+			reset := func(version string) {
+				t.Helper()
+				if err := setDatabaseComment(ctx, conn, base); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := conn.Exec(ctx, "UPDATE migration_model SET version=$1", version); err != nil {
+					t.Fatal(err)
+				}
+			}
+			retainedComment := func() string {
+				t.Helper()
+				var comment string
+				if err := conn.QueryRow(ctx, "SELECT shobj_description(oid,'pg_database') FROM pg_database WHERE datname=current_database()").Scan(&comment); err != nil {
+					t.Fatal(err)
+				}
+				return comment
+			}
+			for _, version := range []string{"26.6.0", "26.6.3", "27.0.0"} {
+				reset(version)
+				if err := AdmitTransition(ctx, conn, binding, operationID); err == nil {
+					t.Fatalf("unsupported data %s admitted", version)
+				}
+				if retainedComment() != base {
+					t.Fatal("unsupported transition mutated its execution evidence")
+				}
+			}
+			reset(UpgradeSourceVersion)
+			result, err := Observe(ctx, conn, binding)
+			if err != nil || result.Classification != classification {
+				t.Fatalf("supported source must require exclusive transition, not Valid: %+v, %v", result, err)
+			}
+			if err := AdmitTransition(ctx, conn, binding, "foreign"); err == nil || retainedComment() != base {
+				t.Fatal("foreign operation admitted or mutated the target")
+			}
+			if err := AdmitTransition(ctx, conn, binding, operationID); err != nil {
+				t.Fatal(err)
+			}
+			claim := retainedComment()
+			if err := CompleteTransition(ctx, conn, binding, operationID); err == nil {
+				t.Fatal("source version cannot establish completed transition")
+			}
+			// A migration may change migration_model before being interrupted.
+			// Even target-version data must not bypass its retained attempt.
+			if _, err := conn.Exec(ctx, "UPDATE migration_model SET version=$1", Version); err != nil {
+				t.Fatal(err)
+			}
+			result, err = Observe(ctx, conn, binding)
+			if err != nil || result.Classification != classification {
+				t.Fatalf("uncertain transition became ordinary Valid state: %+v, %v", result, err)
+			}
+			if err := AdmitTransition(ctx, conn, binding, operationID); err == nil || retainedComment() != claim {
+				t.Fatal("interrupted transition replayed or changed its claim")
+			}
+			if err := CompleteTransition(ctx, conn, binding, "foreign"); err == nil {
+				t.Fatal("foreign completion admitted")
+			}
+			if err := CompleteTransition(ctx, conn, binding, operationID); err != nil {
+				t.Fatal(err)
+			}
+			result, err = Observe(ctx, conn, binding)
+			if err != nil || result.Classification != "Valid" {
+				t.Fatalf("native completion did not establish normal restart: %+v, %v", result, err)
+			}
+			if path == "existing-after-recovery" {
+				retained, err := ReadRecovery(ctx, conn, binding)
+				if err != nil || retained == nil || *retained != record {
+					t.Fatalf("existing transition lost completed recovery evidence: %+v, %v", retained, err)
+				}
+			}
+			complete := retainedComment()
+			if err := AdmitTransition(ctx, conn, binding, operationID); err == nil || retainedComment() != complete {
+				t.Fatal("same-version state must use ordinary startup without a new transition")
+			}
+			if path == "restored" {
+				reset(Version)
+				if err := AdmitTransition(ctx, conn, binding, operationID); err != nil {
+					t.Fatalf("same-version restore must retain exclusive startup: %v", err)
+				}
+				if err := CompleteTransition(ctx, conn, binding, operationID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+	if err := setDatabaseComment(ctx, conn, "foreign"+transitionStartedSuffix); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Observe(ctx, conn, binding); err == nil {
+		t.Fatal("transition claim bypassed foreign database binding")
+	}
 	failed, cancelFailed := context.WithCancel(ctx)
 	cancelFailed()
 	if result, err := Observe(failed, conn, binding); err == nil || result.Classification == "Absent" {

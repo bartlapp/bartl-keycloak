@@ -146,10 +146,16 @@ func (r *Reconciler) application(ctx context.Context, a *api.KeycloakApplication
 			if err := json.Unmarshal([]byte(raw), &recovery); err != nil {
 				return errors.New("invalid recovery operation binding")
 			}
-			env = append(env, corev1.EnvVar{Name: "BARTL_RECOVERY_ID", Value: recovery.ID})
-			if exclusive && !initial {
-				d.Annotations[recoveryExecutionAnnotation] = recovery.ID
+		}
+		if exclusive && !initial {
+			execution := pvc.Annotations[recoveryExecutionAnnotation]
+			if execution == "" {
+				return errors.New("exclusive native startup has no retained execution binding")
 			}
+			d.Annotations[recoveryExecutionAnnotation] = execution
+			env = append(env, corev1.EnvVar{Name: "BARTL_RECOVERY_ID", Value: execution})
+		} else if recovery.ID != "" {
+			env = append(env, corev1.EnvVar{Name: "BARTL_RECOVERY_ID", Value: recovery.ID})
 		}
 		if initial {
 			env = append(env, secretEnv("KC_BOOTSTRAP_ADMIN_USERNAME", a.Spec.BootstrapAdminSecret, "username", true), secretEnv("KC_BOOTSTRAP_ADMIN_PASSWORD", a.Spec.BootstrapAdminSecret, "password", true))

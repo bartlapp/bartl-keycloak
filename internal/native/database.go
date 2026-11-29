@@ -57,11 +57,18 @@ func Observe(ctx context.Context, conn *pgx.Conn, binding string) (Observation, 
 	if err := conn.QueryRow(ctx, "SELECT coalesce(shobj_description(oid,'pg_database'),''),oid::text FROM pg_database WHERE datname=current_database()").Scan(&comment, &o.Identity); err != nil {
 		return o, err
 	}
+	comment, transitioning := transitionComment(comment)
 	recovery, err := ReadRecovery(ctx, conn, binding)
 	if err != nil {
 		return o, err
 	}
 	switch {
+	case transitioning:
+		if comment != binding && comment != binding+":established" && (recovery == nil || recovery.Phase != "Complete") {
+			return o, errors.New("native transition binding does not match established owned data")
+		}
+		o.Classification, o.Reason = "Transition", "NativeTransitionAdmitted"
+		return o, nil
 	case recovery != nil && recovery.Phase == "Restored":
 		o.Classification, o.Reason = "Restored", "NativeRestoreTransactionObserved"
 		return o, nil
@@ -89,9 +96,11 @@ func Observe(ctx context.Context, conn *pgx.Conn, binding string) (Observation, 
 	if err != nil {
 		return o, err
 	}
-	switch o.Version {
-	case Version:
+	switch {
+	case o.Version == Version:
 		o.Classification, o.Reason = "Valid", "NativeStartupAvailable"
+	case supportedNativeVersion(o.Version):
+		o.Classification, o.Reason = "Transition", "SupportedNativeTransitionRequired"
 	default:
 		o.Classification, o.Reason = "Incomplete", "UnsupportedOrIncompleteKeycloakVersion"
 	}
@@ -182,16 +191,8 @@ func KeycloakStart() error {
 		if _, err = conn.Exec(ctx, "COMMENT ON DATABASE "+pgx.Identifier{c.Database}.Sanitize()+" IS "+literal(claim)); err != nil {
 			return err
 		}
-	case o.Classification == "Restored":
-		if recovery.OperationID != os.Getenv("BARTL_RECOVERY_ID") || recovery.StartupStarted {
-			return errors.New("recovery startup already attempted; refusing replay")
-		}
-		version, err := nativeVersion(ctx, conn)
-		if err != nil || (version != UpgradeSourceVersion && version != Version) {
-			return errors.New("restored native data version is unsupported; refusing mutation")
-		}
-		recovery.StartupStarted = true
-		if err = writeRecovery(ctx, conn, recovery); err != nil {
+	case o.Classification == "Restored" || o.Classification == "Transition":
+		if err := AdmitTransition(ctx, conn, binding, os.Getenv("BARTL_RECOVERY_ID")); err != nil {
 			return err
 		}
 	case o.Classification == "Valid":

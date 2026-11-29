@@ -182,7 +182,7 @@ func (r *Reconciler) recovery(ctx context.Context, a *api.KeycloakApplication, p
 		case "NoBackup":
 			return false, ctrl.Result{}, nil
 		case "Restored":
-			return r.recoveredStartup(ctx, a, pvc, binding, conn, dep, exists, op, fail)
+			return r.nativeStartup(ctx, a, pvc, binding, conn, dep, exists, op.ID, fail)
 		default:
 			return fail("RecoveryPhaseRefused", errors.New("unexpected native recovery result"))
 		}
@@ -255,7 +255,10 @@ func (r *Reconciler) recoveryJobSpec(a *api.KeycloakApplication, pvc *corev1.Per
 	return job, nil
 }
 
-func (r *Reconciler) recoveredStartup(ctx context.Context, a *api.KeycloakApplication, pvc *corev1.PersistentVolumeClaim, binding string, conn *pgx.Conn, dep *appsv1.Deployment, exists bool, op recoveryOperation, fail func(string, error) (bool, ctrl.Result, error)) (bool, ctrl.Result, error) {
+func (r *Reconciler) nativeStartup(ctx context.Context, a *api.KeycloakApplication, pvc *corev1.PersistentVolumeClaim, binding string, conn *pgx.Conn, dep *appsv1.Deployment, exists bool, operationID string, fail func(string, error) (bool, ctrl.Result, error)) (bool, ctrl.Result, error) {
+	if err := r.removeIngress(ctx, a); err != nil {
+		return true, ctrl.Result{}, err
+	}
 	latest := new(api.KeycloakApplication)
 	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(a), latest); err != nil {
 		return true, ctrl.Result{}, err
@@ -266,38 +269,38 @@ func (r *Reconciler) recoveredStartup(ctx context.Context, a *api.KeycloakApplic
 				return true, ctrl.Result{}, err
 			}
 		}
-		result, err := r.report(ctx, a, "Restored", "RecoveryStopped", "Native restore is verified; persistent stop withholds startup", false, true, false, false)
+		result, err := r.report(ctx, a, "Transition", "NativeTransitionStopped", "Owned native data is available; current intent withholds startup", false, true, false, false)
 		return true, result, err
 	}
 	admitted := pvc.Annotations[recoveryExecutionAnnotation]
-	if admitted != "" && admitted != op.ID {
-		return fail("RecoveryStartupRefused", errors.New("exclusive startup belongs to another recovery"))
+	if admitted != "" && admitted != operationID {
+		return fail("NativeTransitionRefused", errors.New("exclusive startup belongs to another native operation"))
 	}
-	if admitted == op.ID && !exists {
-		return fail("RecoveryStartupInterrupted", errors.New("admitted recovery workload is missing; refusing replay"))
+	if admitted == operationID && !exists {
+		return fail("NativeTransitionInterrupted", errors.New("admitted native workload is missing; refusing replay"))
 	}
 	if exists {
 		pods, err := r.applicationPods(ctx, a, dep)
 		if err != nil {
 			return true, ctrl.Result{}, err
 		}
-		starting := dep.Annotations[recoveryExecutionAnnotation] == op.ID && dep.Spec.Replicas != nil && *dep.Spec.Replicas == 1
-		record, err := native.ReadRecovery(ctx, conn, binding)
+		starting := dep.Annotations[recoveryExecutionAnnotation] == operationID && dep.Spec.Replicas != nil && *dep.Spec.Replicas == 1
+		started, err := native.TransitionStarted(ctx, conn, binding)
 		if err != nil {
-			return fail("RecoveryObservationRefused", err)
+			return fail("NativeTransitionObservationRefused", err)
 		}
-		if record != nil && record.StartupStarted && (!starting || len(pods) == 0) {
-			return fail("RecoveryStartupInterrupted", errors.New("claimed recovery startup has no surviving process; refusing replay"))
+		if started && (!starting || len(pods) == 0) {
+			return fail("NativeTransitionInterrupted", errors.New("claimed native startup has no surviving process; refusing replay"))
 		}
 		if len(pods) != 0 && (!starting || len(pods) == 1 && !pods[0].DeletionTimestamp.IsZero()) {
 			if err := r.scale(ctx, dep, 0); err != nil {
 				return true, ctrl.Result{}, err
 			}
-			result, err := r.report(ctx, a, "Restored", "RecoveryDraining", "Waiting for all old Keycloak Pods to disappear before exclusive startup", false, false, true, false)
+			result, err := r.report(ctx, a, "Transition", "NativeTransitionDraining", "Waiting for all old Keycloak Pods to disappear before exclusive startup", false, false, true, false)
 			return true, result, err
 		}
 		if starting && len(pods) > 1 {
-			return fail("RecoveryStartupRefused", errors.New("more than one recovery startup process exists"))
+			return fail("NativeTransitionRefused", errors.New("more than one native startup process exists"))
 		}
 		if starting {
 			_, healthy, err := r.initializing(ctx, a, dep)
@@ -305,7 +308,7 @@ func (r *Reconciler) recoveredStartup(ctx context.Context, a *api.KeycloakApplic
 				return true, ctrl.Result{}, err
 			}
 			if !healthy {
-				return fail("RecoveryStartupInterrupted", errors.New("exclusive native startup terminated before verification; refusing migration replay"))
+				return fail("NativeTransitionInterrupted", errors.New("exclusive native startup terminated before verification; refusing migration replay"))
 			}
 		}
 		if starting && len(pods) == 1 && pods[0].DeletionTimestamp.IsZero() && dep.Status.ObservedGeneration == dep.Generation && dep.Status.ReadyReplicas == 1 {
@@ -318,19 +321,19 @@ func (r *Reconciler) recoveredStartup(ctx context.Context, a *api.KeycloakApplic
 				}
 				return true, ctrl.Result{}, nil
 			}
-			if err := native.CompleteRecovery(ctx, conn, binding, op.ID); err != nil {
-				return fail("RecoveryVerificationFailed", err)
+			if err := native.CompleteTransition(ctx, conn, binding, operationID); err != nil {
+				return fail("NativeTransitionVerificationFailed", err)
 			}
-			result, err := r.report(ctx, a, "Valid", "RecoveryComplete", "Native recovery startup verified", false, false, true, false)
+			result, err := r.report(ctx, a, "Valid", "NativeTransitionComplete", "Exclusive native startup verified", false, false, true, false)
 			return true, result, err
 		}
 		if starting {
-			result, err := r.report(ctx, a, "Restored", "RecoveryStarting", "Waiting for the admitted exclusive startup; terminating Pods cannot authorize completion", false, false, true, false)
+			result, err := r.report(ctx, a, "Transition", "NativeTransitionStarting", "Waiting for the admitted exclusive startup; terminating Pods cannot authorize completion", false, false, true, false)
 			return true, result, err
 		}
 	}
 	if admitted == "" {
-		if err := r.annotateRecovery(ctx, pvc, recoveryExecutionAnnotation, op.ID); err != nil {
+		if err := r.annotateRecovery(ctx, pvc, recoveryExecutionAnnotation, operationID); err != nil {
 			return true, ctrl.Result{}, err
 		}
 	}
@@ -346,8 +349,8 @@ func (r *Reconciler) recoveredStartup(ctx context.Context, a *api.KeycloakApplic
 		return true, ctrl.Result{}, nil
 	}
 	if err := r.application(ctx, a, binding, false, true); err != nil {
-		return fail("RecoveryStartupRefused", err)
+		return fail("NativeTransitionRefused", err)
 	}
-	result, err := r.report(ctx, a, "Restored", "RecoveryStarting", "One exclusive native startup admitted; routing remains withheld until native verification", false, false, true, false)
+	result, err := r.report(ctx, a, "Transition", "NativeTransitionStarting", "One exclusive native startup admitted; routing remains withheld until native verification", false, false, true, false)
 	return true, result, err
 }
