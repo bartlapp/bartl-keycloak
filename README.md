@@ -219,16 +219,16 @@ export REPOSITORY='rest:https://backup.example.net/keycloak/'
 yq -i '.services[strenv(INSTANCE)].backup.repository = strenv(REPOSITORY)' "$VALUES"
 ```
 
-Supply `repository/reader/` and `repository/writer/` under `INSTALL_DIR`, each containing:
+Supply one `repository/` directory under `INSTALL_DIR`, containing:
 
 | File | Content |
 | --- | --- |
-| `password` | The retained Restic encryption key, identical for reader and writer |
-| `username` | The role's repository access username |
-| `restPassword` | That user's access password |
+| `password` | The independently retained Restic encryption password |
+| `username` | The repository-scoped transport username; with native `rest-server --private-repos`, exactly the repository name (`keycloak` above) |
+| `restPassword` | That user's transport password, independent of the encryption password |
 | `ca.crt` | The repository's private CA certificate, only when needed |
 
-Reader access needs GET/HEAD and POST/DELETE of native `locks/<64-lowercase-hex>` objects, not backup-content mutation. Writer access is read/append. Keep destructive maintenance credentials separate. Use native exclusive locking, never `--no-lock` or automatic unlock.
+Use the same append-only transport credential for backup and recovery. The `backup.readerSecret` and `backup.writerSecret` fields bind operations, not different permission roles; both default to `keycloak-backup`. Explicit Secret bindings remain supported; the procedure creates each distinct named Secret from the same input directory. Compatible external append-only endpoints are supported. Keep destructive maintenance access separate from application credentials. Use native locking, never `--no-lock` or automatic unlock.
 
 Retain history, keys and access outside the covered failure domain. Provider-loss recovery requires independently usable secondary history. Allocate space for a complete native dump plus Restic working data.
 
@@ -252,14 +252,13 @@ for pair in database:database database-admin:databaseAdmin bootstrap:bootstrapAd
 done
 ```
 
-With backup configured, create its runtime Secrets:
+With backup configured, create its runtime Secret (one by default):
 
 ```bash
-for pair in reader:backupReader writer:backupWriter; do
-  directory=${pair%%:*}; role=${pair#*:}
-  name=$(ROLE="$role" yq -er '.credentials.bindings[strenv(INSTANCE)][strenv(ROLE)].secretName' "$INSTALL_DIR/connections.yaml")
+for name in $(yq -er '[.credentials.bindings[strenv(INSTANCE)] |
+  .backupReader.secretName, .backupWriter.secretName] | unique | .[]' "$INSTALL_DIR/connections.yaml"); do
   kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$name" \
-    --from-file="$INSTALL_DIR/repository/$directory/"
+    --from-file="$INSTALL_DIR/repository/"
 done
 ```
 
@@ -508,11 +507,10 @@ If the runtime backup Secrets do not already exist, create them:
 helm template "$RELEASE" "$CHART" --namespace "$NS" -f "$VALUES" \
   --set-string deployment="$DEPLOYMENT" --set-string renderMode=connections \
   --show-only templates/connections.yaml > "$INSTALL_DIR/connections.yaml"
-for pair in reader:backupReader writer:backupWriter; do
-  directory=${pair%%:*}; role=${pair#*:}
-  name=$(ROLE="$role" yq -er '.credentials.bindings[strenv(INSTANCE)][strenv(ROLE)].secretName' "$INSTALL_DIR/connections.yaml")
+for name in $(yq -er '[.credentials.bindings[strenv(INSTANCE)] |
+  .backupReader.secretName, .backupWriter.secretName] | unique | .[]' "$INSTALL_DIR/connections.yaml"); do
   kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$name" \
-    --from-file="$INSTALL_DIR/repository/$directory/"
+    --from-file="$INSTALL_DIR/repository/"
 done
 ```
 
@@ -650,7 +648,7 @@ The complete static package interface is [interface.schema.json](chart/interface
 | `ingress.controllerNamespace`, `ingress.controllerPodLabels` | `kube-system`, `{app.kubernetes.io/name: traefik}` for NetworkPolicy |
 | `backup.repository` | Direct credential-free HTTPS Restic URL |
 | `backup.enabled` | Omitted enables a supplied repository/binding; false disables even with a stale binding |
-| `backup.readerSecret`, `backup.writerSecret` | `keycloak-backup-reader`, `keycloak-backup-writer` |
+| `backup.readerSecret`, `backup.writerSecret` | Both `keycloak-backup`; recovery/capture operation bindings to the same repository-scoped append-only Secret |
 | `backup.schedule`, `backup.timeZone`, `backup.suspend` | `0 2 * * *`, `UTC`, `false` |
 
 `deployment` selects placement, instance and package from the installation record and checks the Helm namespace/release and chart version. Deployment-specific static overrides may select `ingressEnabled`, `maintenance` and `backupSuspend`; neither service values nor `operations.deployments.<deployment>` may set running or replicas.

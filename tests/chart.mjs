@@ -158,7 +158,8 @@ check('standalone repository maps to native backup without intermediate data', (
   const v = base(); v.services.keycloak.backup = {repository: 'rest:https://backup.example/acme/', suspend: false};
   const {spec} = application(v);
   assert.equal(spec.backup.repository, v.services.keycloak.backup.repository);
-  assert.equal(spec.backup.readerSecret, 'keycloak-backup-reader');
+  assert.equal(spec.backup.readerSecret, 'keycloak-backup');
+  assert.equal(spec.backup.writerSecret, spec.backup.readerSecret);
   assert.equal(spec.backup.suspend, false); assert.equal(spec.backup.enabled, undefined);
 });
 check('matching endpoint binding supplies repository and scoped secrets', () => {
@@ -167,6 +168,15 @@ check('matching endpoint binding supplies repository and scoped secrets', () => 
   const {spec} = application(v);
   assert.equal(spec.backup.repository, v.resolved.backup.bindings.keycloak.repository);
   assert.equal(spec.backup.readerSecret, 'override-reader'); assert.equal(spec.backup.writerSecret, 'bound-writer');
+});
+check('explicit distinct operation bindings survive deployment and declarations', () => {
+  const v = base(); v.services.keycloak.backup = {repository: 'rest:https://backup.example/acme/', readerSecret: 'retained-recovery', writerSecret: 'retained-capture'};
+  const {spec} = application(v);
+  const d = documents(render(v, {connections: true}))[0];
+  assert.equal(spec.backup.readerSecret, 'retained-recovery');
+  assert.equal(spec.backup.writerSecret, 'retained-capture');
+  assert.equal(d.credentials.bindings.keycloak.backupReader.secretName, spec.backup.readerSecret);
+  assert.equal(d.credentials.bindings.keycloak.backupWriter.secretName, spec.backup.writerSecret);
 });
 check('explicit disablement ignores malformed stale resolved data', () => {
   const v = base(); v.services.keycloak.backup = {enabled: false}; v.resolved = 'obsolete';
@@ -202,7 +212,13 @@ check('declarations work before resolution and emit no deployable resources', ()
   assert.equal(d.services.keycloak.oidc.issuer, 'https://login.acme.example/realms/acme');
   assert.equal(d.backup.requests.keycloak.endpoint, 'archive');
   assert.deepEqual(d.credentials.requirements.keycloak.backupReader.keys, ['password', 'username', 'restPassword']);
-  assert.equal(d.credentials.bindings.keycloak.backupReader.secretName, 'keycloak-backup-reader');
+  for (const role of ['backupReader', 'backupWriter']) {
+    assert.equal(d.credentials.requirements.keycloak[role].access, 'append-only');
+    assert.equal(d.credentials.requirements.keycloak[role].scope, 'repository');
+  }
+  assert.equal(d.credentials.bindings.keycloak.backupReader.secretName, 'keycloak-backup');
+  assert.equal(d.credentials.bindings.keycloak.backupWriter.secretName, d.credentials.bindings.keycloak.backupReader.secretName);
+  assert.equal(d.backup.requests.keycloak.readerSecret, d.backup.requests.keycloak.writerSecret);
   rejects(v, /resolved/);
 });
 check('declarations preserve implicit backup eligibility and explicit disablement', () => {

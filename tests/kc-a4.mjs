@@ -18,7 +18,9 @@ const sourceValues = JSON.parse(await readFile(path.join(state, 'source-values.j
 const source = cfg.source || namespace('source');
 const base = sourceValues.configuration.hostname;
 const realm = 'recovery-proof';
-const repository = cfg.repository || 'rest:https://backup-store.kc-a4-repository.svc/keycloak/';
+assert.match(cfg.repository || '', /^rest:https:\/\/[^/]+\/[a-z0-9-]+\/$/, 'supply the fixture HTTPS ingress repository URL');
+const repository = cfg.repository;
+const repositoryName = repo => new URL(repo.slice('rest:'.length)).pathname.split('/')[1];
 const fixtureRepository = kind => 'rest:'+new URL('../'+namespace(kind)+'/',repository.slice('rest:'.length)).href;
 const fixturePath=cfg.fixturePath||'/repository/keycloak';
 assert.match(fixturePath,/^\/repository\/[a-z0-9-]+$/);
@@ -27,6 +29,10 @@ const run = (cmd, args, input) => execFileSync(cmd, args, {
   env: {...process.env, HELM_CACHE_HOME: path.join(state, 'helm-cache')},
   stdio: ['pipe', 'pipe', 'pipe'],
 });
+assert(cfg.candidateRelease, 'supply the exact candidate chart version');
+const chartMetadata=JSON.parse(run('yq',['-o=json','.'],run('helm',['show','chart',cfg.chart])));
+assert.equal(chartMetadata.version,cfg.candidateRelease,'fixture chart differs from the selected candidate');
+assert.equal(chartMetadata.annotations['keycloak.bartl.sh/supported-api'],'keycloak.bartl.sh/v1alpha2');
 const k = (...args) => run('kubectl', ['--kubeconfig', cfg.kubeconfig, ...args]);
 const json = (...args) => JSON.parse(k(...args, '-o', 'json'));
 const scope = ns => { assert.match(ns, /^kc-a4-[a-z0-9-]+$/); return ns; };
@@ -69,12 +75,14 @@ function staticApply(ns){
   run('helm',['upgrade','keycloak',cfg.chart,'--kubeconfig',cfg.kubeconfig,'-n',scope(ns),
     '--server-side=false','--reset-values','-f',installationFile(ns),'--wait=legacy','--timeout','10m']);
 }
-const backupConfig = {repository,readerSecret:'keycloak-backup-reader',writerSecret:'keycloak-backup-writer',schedule:'0 2 * * *',timeZone:'Etc/UTC',suspend:true};
-async function install(ns,{backup=true,replicas=1,running=true,identity='kc-a4',instance='keycloak',route=false,readerPassword=secrets.reader,bootstrap=true,repo=repository}={}) {
+const backupConfig = {repository,readerSecret:'keycloak-backup',writerSecret:'keycloak-backup',schedule:'0 2 * * *',timeZone:'Etc/UTC',suspend:true};
+async function install(ns,{backup=true,replicas=1,running=true,identity='kc-a4',instance='keycloak',route=false,transportPassword,bootstrap=true,repo=repository}={}) {
   scope(ns);
   const existing=json('get','namespaces').items;
   assert(!existing.some(n=>n.metadata.name===ns),'refusing to reuse an existing target namespace');
-  const strings=[['keycloak-database',{username:'keycloak',database:'keycloak',password:randomBytes(24).toString('hex')}],['keycloak-database-admin',{username:'postgres',password:randomBytes(24).toString('hex')}],['keycloak-backup-reader',{password:secrets.restic,username:'reader',restPassword:readerPassword,'ca.crt':ca}],['keycloak-backup-writer',{password:secrets.restic,username:'writer',restPassword:secrets.writer,'ca.crt':ca}]];
+  const username=repositoryName(repo), restPassword=transportPassword ?? secrets.transport?.[username];
+  assert(restPassword, 'supply the repository-scoped transport password for '+username);
+  const strings=[['keycloak-database',{username:'keycloak',database:'keycloak',password:randomBytes(24).toString('hex')}],['keycloak-database-admin',{username:'postgres',password:randomBytes(24).toString('hex')}],['keycloak-backup',{password:secrets.restic,username,restPassword,'ca.crt':ca}]];
   if(bootstrap)strings.push(['keycloak-bootstrap',{username:'admin',password:secrets.admin}]);
   apply([{apiVersion:'v1',kind:'Namespace',metadata:{name:ns,labels:{'kc-a4-lab':'true'}}}]);
   const tls=JSON.parse(await readFile(path.join(state,'tls.json')));
@@ -396,7 +404,7 @@ async function invalidRepository(kind) {
 }
 async function refusalScenario(resume) {
   const cases=[
-    [namespace('lookup-error'),{readerPassword:'deliberately-invalid'}],
+    [namespace('lookup-error'),{transportPassword:'deliberately-invalid'}],
   ];
   for(const kind of ['bad-identity','bad-integrity','incomplete','unreadable-snapshot'])cases.push([namespace(kind),{repo:resume==='resume'?fixtureRepository(kind):await invalidRepository(kind)}]);
   const results=[];
@@ -438,12 +446,12 @@ async function subsequentScenario() {
 async function bypassScenario() {
   const ns=namespace('subsequent');await activate(ns);
   const before=json('-n',ns,'get','jobs').items.map(j=>j.metadata.uid).sort();
-  k('-n',ns,'delete','secret','keycloak-backup-reader','keycloak-bootstrap','keycloak-database-admin');
+  k('-n',ns,'delete','secret','keycloak-backup','keycloak-bootstrap','keycloak-database-admin');
   k('-n',ns,'rollout','restart','deployment/keycloak');k('-n',ns,'rollout','status','deployment/keycloak','--timeout=600s');
   k('-n',ns,'rollout','restart','deployment/keycloak-controller');k('-n',ns,'rollout','status','deployment/keycloak-controller','--timeout=180s');
   await ready(ns);assert.deepEqual(json('-n',ns,'get','jobs').items.map(j=>j.metadata.uid).sort(),before);
   const fixture=JSON.parse(await readFile(path.join(state,'fixture.json')));assert.equal((await oidc()).subject,fixture.userID);
-  return {namespace:ns,unchangedJobUIDs:before,oidc:true,unavailableSecrets:['reader','bootstrap','database-admin']};
+  return {namespace:ns,unchangedJobUIDs:before,oidc:true,unavailableSecrets:['repository','bootstrap','database-admin']};
 }
 async function staleScenario() {
   const ns=namespace('subsequent');await activate(ns);await ready(ns);

@@ -87,8 +87,8 @@ ingress:
   controllerPodLabels:
     app.kubernetes.io/name: traefik
 backup:
-  readerSecret: keycloak-backup-reader
-  writerSecret: keycloak-backup-writer
+  readerSecret: keycloak-backup
+  writerSecret: keycloak-backup
   schedule: "0 2 * * *"
   timeZone: UTC
   suspend: false

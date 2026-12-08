@@ -17,6 +17,12 @@ const run=(cmd,args,input)=>execFileSync(cmd,args,{input,encoding:'utf8',timeout
 assert(cfg.candidateRelease,'explicit candidate release is required');
 assert(['0.3.0','0.8.0'].includes(cfg.baselineRelease),'select the exact supported baseline fixture release');
 assert(['26.6.1','26.6.2'].includes(cfg.sourceVersion),'select the actual native source version');
+for(const [chart,version] of [[cfg.baselineChart,cfg.baselineRelease],[cfg.candidateChart,cfg.candidateRelease]]){
+ const metadata=JSON.parse(run('yq',['-o=json','.'],run('helm',['show','chart',chart])));
+ assert.equal(metadata.version,version,'fixture chart differs from its selected release');
+ if(chart===cfg.candidateChart)assert.equal(metadata.annotations['keycloak.bartl.sh/supported-api'],'keycloak.bartl.sh/v1alpha2');
+}
+assert.equal(cfg.sourceVersion,cfg.baselineRelease==='0.8.0'?'26.6.2':'26.6.1','source version must match its historical fixture release');
 const modernBaseline=cfg.baselineRelease==='0.8.0';
 const configFor=ns=>ns===source?cfg.sourceKubeconfig:cfg.kubeconfig;
 const k=(...args)=>run('kubectl',['--kubeconfig',configFor(args[0]==='-n'?args[1]:null),...args]);
@@ -51,11 +57,14 @@ function intent(ns,settings){
  for(const [key,value]of Object.entries(settings))args.push('--set',(modernBaseline?'services.identity-provider.':'')+key+'='+value);
  args.push('--wait=legacy','--timeout','10m');run('helm',args);
 }
-const backupConfig={repository:cfg.repository||'rest:https://backup-store.kc-a5-repository.svc/keycloak/',readerSecret:'keycloak-backup-reader',writerSecret:'keycloak-backup-writer',schedule:'17 3 * * *',timeZone:'Europe/Berlin',suspend:true};
+assert.match(cfg.repository || '', /^rest:https:\/\/[^/]+\/[a-z0-9-]+\/$/, 'supply the fixture HTTPS ingress repository URL reachable from both clusters');
+const repositoryUsername=new URL(cfg.repository.slice('rest:'.length)).pathname.split('/')[1];
+assert(secrets.transport?.[repositoryUsername], 'supply the repository-scoped transport password');
+const backupConfig={repository:cfg.repository,readerSecret:'keycloak-backup',writerSecret:'keycloak-backup',schedule:'17 3 * * *',timeZone:'Europe/Berlin',suspend:true};
 async function install(ns,{backup=false,route=true,chart=cfg.baselineChart,replicas=1,running=true}={}){
  scope(ns);const ca=await readFile(path.join(state,'repository.crt'),'utf8'),candidate=chart===cfg.candidateChart;
  if(candidate)assert(!json('get','namespaces').items.some(n=>n.metadata.name===ns),'occupied target slot');
- const strings=[['keycloak-database',{username:'keycloak',database:'keycloak',password:randomBytes(24).toString('hex')}],['keycloak-database-admin',{username:'postgres',password:randomBytes(24).toString('hex')}],['keycloak-bootstrap',{username:'admin',password:secrets.admin}],['keycloak-backup-reader',{password:secrets.restic,username:'reader',restPassword:secrets.reader,'ca.crt':ca}],['keycloak-backup-writer',{password:secrets.restic,username:'writer',restPassword:secrets.writer,'ca.crt':ca}]];
+ const strings=[['keycloak-database',{username:'keycloak',database:'keycloak',password:randomBytes(24).toString('hex')}],['keycloak-database-admin',{username:'postgres',password:randomBytes(24).toString('hex')}],['keycloak-bootstrap',{username:'admin',password:secrets.admin}],['keycloak-backup',{password:secrets.restic,username:repositoryUsername,restPassword:secrets.transport[repositoryUsername],'ca.crt':ca}]];
  if(!candidate&&!modernBaseline)strings.push(['keycloak-recovery',{username:'admin',password:secrets.admin}]);
  const items=[{apiVersion:'v1',kind:'Namespace',metadata:{name:ns,labels:{'kc-a5-lab':'true'}}},...strings.map(([name,stringData])=>({apiVersion:'v1',kind:'Secret',metadata:{name,namespace:ns},stringData}))];
  if(candidate){const tls=await load('tls');items.push({apiVersion:'v1',kind:'Secret',type:'kubernetes.io/tls',metadata:{name:'kc-a5-tls',namespace:ns},data:tls.data})}

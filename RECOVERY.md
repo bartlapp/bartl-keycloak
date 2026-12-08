@@ -347,14 +347,19 @@ printf postgres > "$INSTALL_DIR/credentials/database-admin/username"
 )
 ```
 
-Supply `INSTALL_DIR/repository/reader/` and `writer/` for the selected repository. Reuse retained source inputs only when the repository survives unchanged; secondary recovery needs its own access. Keep administrator access to the recovered realm independently available for browser acceptance; it is not copied into the target or injected into the controller.
+Supply `INSTALL_DIR/repository/` with the selected repository's encryption password, transport username/password and optional CA as described in [External backup inputs](README.md#external-backup-inputs). Both backup operation bindings default to the same append-only Secret; explicit Secret names remain supported. Reuse retained source inputs only when the repository survives unchanged; secondary recovery needs its own access. Keep administrator access to the recovered realm independently available for browser acceptance; it is not copied into the target or injected into the controller.
 
 ```bash
-for pair in credentials/database:database credentials/database-admin:databaseAdmin repository/reader:backupReader repository/writer:backupWriter; do
+for pair in credentials/database:database credentials/database-admin:databaseAdmin; do
   directory=${pair%%:*}; role=${pair#*:}
   name=$(ROLE="$role" yq -er '.credentials.bindings[strenv(INSTANCE)][strenv(ROLE)].secretName' "$INSTALL_DIR/connections.yaml")
   kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$name" \
     --from-file="$INSTALL_DIR/$directory/"
+done
+for name in $(yq -er '[.credentials.bindings[strenv(INSTANCE)] |
+  .backupReader.secretName, .backupWriter.secretName] | unique | .[]' "$INSTALL_DIR/connections.yaml"); do
+  kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$name" \
+    --from-file="$INSTALL_DIR/repository/"
 done
 ```
 
