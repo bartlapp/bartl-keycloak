@@ -255,8 +255,7 @@ done
 With backup configured, create its runtime Secret (one by default):
 
 ```bash
-for name in $(yq -er '[.credentials.bindings[strenv(INSTANCE)] |
-  .backupReader.secretName, .backupWriter.secretName] | unique | .[]' "$INSTALL_DIR/connections.yaml"); do
+for name in $(yq -er '.credentials.bindings[strenv(INSTANCE)] | [.backupReader.secretName, .backupWriter.secretName] | unique | .[]' "$INSTALL_DIR/connections.yaml"); do
   kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$name" \
     --from-file="$INSTALL_DIR/repository/"
 done
@@ -507,8 +506,7 @@ If the runtime backup Secrets do not already exist, create them:
 helm template "$RELEASE" "$CHART" --namespace "$NS" -f "$VALUES" \
   --set-string deployment="$DEPLOYMENT" --set-string renderMode=connections \
   --show-only templates/connections.yaml > "$INSTALL_DIR/connections.yaml"
-for name in $(yq -er '[.credentials.bindings[strenv(INSTANCE)] |
-  .backupReader.secretName, .backupWriter.secretName] | unique | .[]' "$INSTALL_DIR/connections.yaml"); do
+for name in $(yq -er '.credentials.bindings[strenv(INSTANCE)] | [.backupReader.secretName, .backupWriter.secretName] | unique | .[]' "$INSTALL_DIR/connections.yaml"); do
   kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$name" \
     --from-file="$INSTALL_DIR/repository/"
 done

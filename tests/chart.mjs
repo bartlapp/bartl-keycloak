@@ -2,7 +2,7 @@
 // Offline chart behavior: no cluster, registry, credentials or company tooling.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {cpSync, mkdtempSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {cpSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -177,6 +177,29 @@ check('explicit distinct operation bindings survive deployment and declarations'
   assert.equal(spec.backup.writerSecret, 'retained-capture');
   assert.equal(d.credentials.bindings.keycloak.backupReader.secretName, spec.backup.readerSecret);
   assert.equal(d.credentials.bindings.keycloak.backupWriter.secretName, spec.backup.writerSecret);
+});
+check('operator recipes extract only unique declared backup Secret names', () => {
+  const expressions = ['../README.md', '../RECOVERY.md'].flatMap(file =>
+    [...readFileSync(new URL(file, import.meta.url), 'utf8').matchAll(/for name in \$\(yq -er '([^']+)' "\$INSTALL_DIR\/connections.yaml"\); do/g)].map(match => match[1]));
+  assert.equal(expressions.length, 3, 'exercise every backup Secret creation recipe');
+  for (const [bindings, expected] of [
+    [{}, ['keycloak-backup']],
+    [{readerSecret: 'retained-recovery', writerSecret: 'retained-capture'}, ['retained-recovery', 'retained-capture']],
+  ]) {
+    const v = base(); v.services.keycloak.backup = {repository: 'rest:https://backup.example/acme/', ...bindings};
+    const declaration = render(v, {connections: true});
+    assert.equal(declaration.status, 0, declaration.stderr);
+    for (const expression of expressions) {
+      assert.equal(expression, '.credentials.bindings[strenv(INSTANCE)] | [.backupReader.secretName, .backupWriter.secretName] | unique | .[]');
+      const names = spawnSync(yq, ['-er', expression, '-'], {
+        input: declaration.stdout, encoding: 'utf8', env: {...process.env, INSTANCE: 'keycloak'},
+      });
+      assert.equal(names.status, 0, names.stderr);
+      const actual = names.stdout.trim().split('\n');
+      assert(!actual.includes('null'), 'a missing binding must not become a Secret name');
+      assert.deepEqual(actual, expected);
+    }
+  }
 });
 check('explicit disablement ignores malformed stale resolved data', () => {
   const v = base(); v.services.keycloak.backup = {enabled: false}; v.resolved = 'obsolete';

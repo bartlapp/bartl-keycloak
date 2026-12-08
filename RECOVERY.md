@@ -356,8 +356,7 @@ for pair in credentials/database:database credentials/database-admin:databaseAdm
   kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$name" \
     --from-file="$INSTALL_DIR/$directory/"
 done
-for name in $(yq -er '[.credentials.bindings[strenv(INSTANCE)] |
-  .backupReader.secretName, .backupWriter.secretName] | unique | .[]' "$INSTALL_DIR/connections.yaml"); do
+for name in $(yq -er '.credentials.bindings[strenv(INSTANCE)] | [.backupReader.secretName, .backupWriter.secretName] | unique | .[]' "$INSTALL_DIR/connections.yaml"); do
   kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret generic "$name" \
     --from-file="$INSTALL_DIR/repository/"
 done
