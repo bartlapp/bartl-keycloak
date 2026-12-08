@@ -83,7 +83,6 @@ async function install(ns,{backup=true,replicas=1,running=true,identity='kc-a4',
   apply(items);
   const service={
     hostname:new URL(base).hostname,
-    tls:{managed:false},
     database:structuredClone(sourceValues.database),
     bootstrapAdminSecret:sourceValues.bootstrapAdminSecret,
     ingress:{...structuredClone(sourceValues.ingress),enabled:route},

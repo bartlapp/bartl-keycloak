@@ -1,6 +1,6 @@
 # Keycloak recovery and replacement
 
-Use this runbook with a selected `keycloak.bartl.sh/v1alpha2` package on independent empty storage, for replacement and supported replacement upgrades. The [README](README.md) owns acquisition, the stable-release API prerequisite and routine operation; [release records](https://github.com/bartlapp/bartl-keycloak/releases) own version-specific qualification and limits. A resumed recovery keeps its recorded exact target package rather than resolving latest again.
+Use this runbook with a selected `keycloak.bartl.sh/v1alpha2` package that consumes a supplied TLS Secret without owning certificate issuance, on independent empty storage, for replacement and supported replacement upgrades. The [README](README.md) owns acquisition, the API and Secret-only interface prerequisites and routine operation; [release records](https://github.com/bartlapp/bartl-keycloak/releases) own version-specific qualification and limits. A resumed recovery keeps its recorded exact target package rather than resolving latest again. Older selected releases use their matching prior procedure.
 
 ## Before starting
 
@@ -86,7 +86,7 @@ INGRESS_NAMESPACE=$(yq -er '.services[strenv(INSTANCE)].endpoints.https.controll
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o yaml
 ```
 
-Retain the selected source context:
+Retain the selected source context and complete service configuration before changing target inputs. This includes any legacy `tls.managed` and `tls.acmeServer` choices:
 
 ```bash
 SOURCE_DEPLOYMENT=$DEPLOYMENT
@@ -117,7 +117,7 @@ SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -e '.services[strenv(SOURCE_INSTANCE)] != 
 
 Use retained source PVC/PV identities where available. A return is possible only after restoring the source directory's approved selector and independent cluster access; a protected-input copy alone is not a source context.
 
-**Choose the target.** Choose an unused deployment key and an unoccupied blue/green namespace on the supplied target cluster. Slots exchange roles only after a retention decision releases the previous placement; never delete an occupied slot to make creation pass. A source using a pre-v1alpha2 CRD requires a **new target cluster**. No CRD conversion, stored-object migration or adoption is part of this procedure. The registry command below resolves the latest stable chart once, independently of the source's retained package, and checks the required API before recording the target version. A different stable API blocks this procedure pending a compatible stable release; do not substitute a prerelease. Keep the source package entry unchanged and reuse the retained target version on resumption. For an unpublished qualification candidate only, supply its verified archive through `TARGET_CHART_ARCHIVE`.
+**Choose the target.** Choose an unused deployment key and an unoccupied blue/green namespace on the supplied target cluster. Slots exchange roles only after a retention decision releases the previous placement; never delete an occupied slot to make creation pass. A source using a pre-v1alpha2 CRD requires a **new target cluster**. No CRD conversion, stored-object migration or adoption is part of this procedure. The registry command below resolves the latest stable chart once, independently of the source's retained package, and checks the required API and Secret-only interface before recording the target version. A failed check blocks this procedure pending a compatible stable release; do not substitute a prerelease. Keep the source package entry unchanged and reuse the retained target version on resumption. For an unpublished qualification candidate only, supply its verified archive through `TARGET_CHART_ARCHIVE`.
 
 ```bash
 set -euo pipefail
@@ -136,6 +136,9 @@ else
 fi
 helm show chart "$TARGET_CHART_STAGE/bartl-keycloak" |
   yq -e '.annotations."keycloak.bartl.sh/supported-api" == "keycloak.bartl.sh/v1alpha2"' >/dev/null
+jq -e '.definitions.service.properties |
+  type == "object" and (has("tls") | not)' \
+  "$TARGET_CHART_STAGE/bartl-keycloak/interface.schema.json" >/dev/null
 TARGET_PACKAGE_VERSION=$(helm show chart "$TARGET_CHART_STAGE/bartl-keycloak" | yq -er '.version')
 export TARGET_PACKAGE_VERSION
 MATCHING_PACKAGE=$(yq -o=json '.packages // {}' "$VALUES" |
@@ -284,13 +287,14 @@ if [ -n "$SOURCE_SERVICE_RELEASE" ]; then
 fi
 ```
 
-After retiring a legacy source, remove only that logical service's obsolete runtime inputs before target rendering. Do not copy them into the target's new runtime intent:
+After retiring a legacy source, remove only that logical service's obsolete runtime and certificate-issuance inputs before target rendering. Do not copy runtime inputs into the target's new runtime intent; the target consumes a separately prepared TLS Secret:
 
 ```bash
 SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -i '
   del(.services[strenv(SOURCE_INSTANCE)].application,
       .services[strenv(SOURCE_INSTANCE)].running,
-      .services[strenv(SOURCE_INSTANCE)].replicas) |
+      .services[strenv(SOURCE_INSTANCE)].replicas,
+      .services[strenv(SOURCE_INSTANCE)].tls) |
   .deployments as $deployments |
   del(.operations.deployments[] | select(key as $id |
     $deployments[$id].instance == strenv(SOURCE_INSTANCE)) | .running) |
@@ -354,14 +358,9 @@ for pair in credentials/database:database credentials/database-admin:databaseAdm
 done
 ```
 
-For external TLS, supply the target certificate and private key:
+Before installation, follow [Prepare TLS](README.md#prepare-tls) with the target `KUBE_CONTEXT`, `NS`, `KC_HOST` and rendered `TLS_SECRET` above. The namespace already exists, and the connection declaration retains the binding while target ingress is disabled. Complete either separate DNS-01 issuance or the supplied-certificate command before continuing; no application A-record cutover is needed for DNS-01 issuance.
 
-```bash
-kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret tls "$TLS_SECRET" \
-  --cert="$INSTALL_DIR/tls/tls.crt" --key="$INSTALL_DIR/tls/tls.key"
-```
-
-Retain the new target credentials independently. With managed TLS, cert-manager creates the TLS Secret.
+Retain the new target credentials independently.
 
 The target ingress must preserve real client addresses for restricted acceptance. Base establishes this during provisioning; an externally supplied cluster must provide equivalent behavior. Verify allowed and denied access through the application route before activation.
 
@@ -376,7 +375,7 @@ INGRESS_IPV4=$(kubectl --context "$KUBE_CONTEXT" -n "$INGRESS_NAMESPACE" get ser
 printf '%s -> %s\n' "$KC_HOST" "$INGRESS_IPV4"
 ```
 
-Point the authorized hostname at the target ingress if its address changed. Verify authoritative and public answers before HTTP-01 certificate waits; application ingress remains disabled until acceptance.
+Point the authorized hostname at the target ingress if its address changed. Verify authoritative and public answers for later HTTPS acceptance; certificate preparation is already complete and application ingress remains disabled until acceptance.
 
 For deSEC, inspect the existing A record. Patch only a record owned by this service that still points at the retired source:
 
@@ -415,9 +414,6 @@ Create the target CR with explicitly selected **new** intent before controller e
 Continue after Helm installation:
 
 ```bash
-if yq -e '.services[strenv(INSTANCE)].endpoints.https.tlsManaged' "$INSTALL_DIR/connections.yaml" >/dev/null; then
-  kubectl --context "$KUBE_CONTEXT" -n "$NS" wait "certificate/$TLS_SECRET" --for=condition=Ready --timeout=600s
-fi
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait keycloakapplication/keycloak --for=condition=Ready --timeout=30m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o json > "$INSTALL_DIR/recovery-result.json"
 jq -e --arg snapshot "$EXPECTED_SNAPSHOT" '
@@ -587,7 +583,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,jobs
 
 Confirm target stop, no unresolved work and withdrawal of its production effects before starting the source.
 
-Restore the source's retained service configuration, including its version assertion and access settings, before returning:
+Restore the source's complete retained service configuration before returning, including its version assertion, access settings and any legacy `tls.managed`/`tls.acmeServer` choices. The saved object predates target-input cleanup, so an old chart retains its external-certificate or staging selection rather than reverting to defaults:
 
 ```bash
 SOURCE_SERVICE_CONFIGURATION="$SOURCE_SERVICE_CONFIGURATION" SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -i \

@@ -2,7 +2,7 @@
 
 Keycloak over HTTPS with its own PostgreSQL database. The package initializes empty state, reconstructs from a configured backup and performs supported native migrations.
 
-These procedures require `keycloak.bartl.sh/v1alpha2`. New installations resolve the latest stable chart once and retain its exact version; resumption and operation reuse that selection. The acquired chart must pass the API check below before installation. If the latest stable chart uses another API, this walkthrough is blocked pending a compatible stable release; do not substitute a prerelease or apply these instructions to the older API. [Release records](https://github.com/bartlapp/bartl-keycloak/releases) own version-specific qualification and limits.
+These procedures require `keycloak.bartl.sh/v1alpha2` and a chart that consumes a supplied TLS Secret without owning certificate issuance. New installations resolve the latest stable chart once and retain its exact version; resumption and operation reuse that selection. The acquired chart must pass the API and Secret-only interface checks below before installation. If the latest stable chart fails either check, this walkthrough is blocked pending a compatible stable release; do not substitute a prerelease. Older selected releases use their matching prior procedure. [Release records](https://github.com/bartlapp/bartl-keycloak/releases) own version-specific qualification and limits.
 
 - [Prerequisites](#prerequisites)
 - [Install a new deployment](#install-a-new-deployment)
@@ -19,7 +19,7 @@ Use workstation Bash with the [operator tools](https://github.com/bartlapp/bartl
 
 Start with a cluster prepared through the [K3s base installation](https://github.com/bartlapp/base-k3s/blob/main/README.md), or prepare [supplied access to a compatible cluster](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#use-supplied-cluster-access).
 
-The supplied cluster must provide a default persistent StorageClass, Traefik with its Middleware CRD, preserved client source addresses and enforced NetworkPolicy. Managed TLS additionally requires cert-manager with its CRDs and reachable HTTP-01 validation on port 80; otherwise supply the certificate and key as described below. Ensure capacity for the configured database volume, an equally sized capture volume and application/worker resources before installation. Recovery also requires the [target isolation prerequisites](RECOVERY.md#3-prepare-independent-target-access-storage-and-credentials).
+The supplied cluster must provide a default persistent StorageClass, Traefik with its Middleware CRD, preserved client source addresses and enforced NetworkPolicy. Prepare the configured Kubernetes TLS Secret before installation, through separate certificate issuance or a supplied certificate and key as described below. Supplied certificates do not require cert-manager. Ensure capacity for the configured database volume, an equally sized capture volume and application/worker resources before installation. Recovery also requires the [target isolation prerequisites](RECOVERY.md#3-prepare-independent-target-access-storage-and-credentials).
 
 Directory entry selects retained context; chart acquisition remains explicit.
 
@@ -48,7 +48,7 @@ umask 077
 
 ### Obtain the release
 
-The registry command resolves the latest stable chart, excluding prereleases. Its API check is a delivery prerequisite, not permission to fall back to a development release. For an unpublished qualification candidate only, supply its verified archive through `CHART_ARCHIVE` instead. Retain the resolved version below; do not resolve latest again during the operation or on resumption.
+The registry command resolves the latest stable chart, excluding prereleases. Its API and Secret-only interface checks are delivery prerequisites, not permission to fall back to a development release. For an unpublished qualification candidate only, supply its verified archive through `CHART_ARCHIVE` instead. Retain the resolved version below; do not resolve latest again during the operation or on resumption.
 
 ```bash
 mkdir -p "$WORK_DIR/packages"
@@ -60,6 +60,9 @@ else
 fi
 helm show chart "$CHART_STAGE/bartl-keycloak" |
   yq -e '.annotations."keycloak.bartl.sh/supported-api" == "keycloak.bartl.sh/v1alpha2"' >/dev/null
+jq -e '.definitions.service.properties |
+  type == "object" and (has("tls") | not)' \
+  "$CHART_STAGE/bartl-keycloak/interface.schema.json" >/dev/null
 export PACKAGE_VERSION
 PACKAGE_VERSION=$(helm show chart "$CHART_STAGE/bartl-keycloak" | yq -er '.version')
 ```
@@ -118,7 +121,7 @@ cd "$DEPLOYMENT_DIR"
 
 Wait for the next shell prompt: direnv loads the deployment, including `INSTALL_DIR` and the normalized chart root `CHART`.
 
-Set hostname, storage, TLS or backup overrides under `services.<instance>`; see the [input reference](#helm-inputs-and-connections). The default hostname is `login.<dns.root>`. For external certificates set `tls.managed: false`. Derive the hostname and credential names from the selected chart:
+Set hostname, storage, ingress TLS Secret or backup overrides under `services.<instance>`; see the [input reference](#helm-inputs-and-connections). The default hostname is `login.<dns.root>`. Derive the hostname and credential names from the selected chart:
 
 ```bash
 helm template "$RELEASE" "$CHART" --namespace "$NS" -f "$VALUES" \
@@ -130,7 +133,7 @@ TLS_SECRET=$(yq -er '.credentials.bindings[strenv(INSTANCE)].tls.secretName' "$I
 INGRESS_NAMESPACE=$(yq -er '.services[strenv(INSTANCE)].endpoints.https.controllerNamespace' "$INSTALL_DIR/connections.yaml")
 ```
 
-Supply credentials under `INSTALL_DIR` at the paths below; `installation.yaml` is the values file. For an `acme.fke.systems` test installation, select Let's Encrypt staging under `services.<instance>.tls.acmeServer` and supply isolated staging trust to every test client; never disable TLS verification or change ordinary workstation trust. Production defaults remain unchanged.
+Supply credentials under `INSTALL_DIR` at the paths below; `installation.yaml` is the values file. Test certificates using a private or staging CA need isolated trust supplied to every test client; never disable TLS verification or change ordinary workstation trust.
 
 ### Prepare DNS
 
@@ -143,7 +146,7 @@ INGRESS_IPV4=$(kubectl --context "$KUBE_CONTEXT" -n "$INGRESS_NAMESPACE" get ser
 printf '%s -> %s\n' "$KC_HOST" "$INGRESS_IPV4"
 ```
 
-Point `KC_HOST` to `INGRESS_IPV4` at the authorized DNS provider. Reuse a matching record and resolve any conflicting AAAA record. Managed TLS needs this route before certificate issuance.
+Point `KC_HOST` to `INGRESS_IPV4` at the authorized DNS provider. Reuse a matching record and resolve any conflicting AAAA record. This application route is independent of DNS-01 certificate issuance.
 
 For deSEC, supply `DESEC_TOKEN` and select the zone. Inspect its current records:
 
@@ -260,12 +263,24 @@ for pair in reader:backupReader writer:backupWriter; do
 done
 ```
 
-For external TLS, supply a certificate chain covering `KC_HOST` and its private key:
+### Prepare TLS
+
+The namespace now exists. Keep `KUBE_CONTEXT`, `NS` and the rendered `TLS_SECRET` in the workstation shell and set the certificate hostname:
+
+```bash
+TLS_HOST="$KC_HOST"
+```
+
+For automated issuance, follow [Prepare DNS-01 issuance](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#prepare-dns-01-issuance) once per cluster, then [Prepare an application certificate](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#prepare-an-application-certificate) with these inputs. It creates a Certificate named `TLS_SECRET` in `NS`, uses ClusterIssuer `letsencrypt-dns01`, and waits for the Secret to be ready before continuing here. Application ingress may remain disabled; no A-record cutover is required for issuance.
+
+Alternatively, supply a certificate chain covering `TLS_HOST` and its private key, without cert-manager:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret tls "$TLS_SECRET" \
   --cert="$INSTALL_DIR/tls/tls.crt" --key="$INSTALL_DIR/tls/tls.key"
 ```
+
+Both paths supply the same Secret; there is no chart issuance setting. Continue only after it exists. Traefik adopts subsequent Secret updates.
 
 ### Select initial runtime intent before controller execution
 
@@ -297,10 +312,6 @@ Install the chart without rewriting the precreated runtime intent:
 ```bash
 helm install "$RELEASE" "$CHART" --server-side=false --kube-context "$KUBE_CONTEXT" -n "$NS" \
   -f "$VALUES" --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout 10m
-if yq -e '.services[strenv(INSTANCE)].endpoints.https.tlsManaged' "$INSTALL_DIR/connections.yaml" >/dev/null; then
-  kubectl --context "$KUBE_CONTEXT" -n "$NS" wait "certificate/$TLS_SECRET" \
-    --for=condition=Ready --timeout=600s
-fi
 if [ "$INITIAL_RUNNING" = false ]; then
   kubectl --context "$KUBE_CONTEXT" -n "$NS" wait keycloakapplication/keycloak --for=condition=Stopped --timeout=10m
 elif [ "$INITIAL_REPLICAS" = 0 ]; then
@@ -561,7 +572,7 @@ Check `status.operation`, current-generation conditions and Job logs (`-c recove
 
 A client timeout does not cancel work. Failed transitions remain isolated across restarts; do not clear failed-state markers or roll software back to force progress. Keep diagnostics and verified inputs, then recover on independent empty storage.
 
-For pending certificates check DNS, port 80 and cert-manager events. For maintenance denying an administrator, check the ingress client address, not a wider allowlist. For an unwritable Helm cache, set `HELM_CACHE_HOME="$INSTALL_DIR/helm-cache"`. For image acquisition failures, check the pinned digest and registry access.
+For TLS failures check the configured Secret and its certificate hostname, chain and validity; for DNS-01 issuance check the separate cert-manager Certificate and DNS solver events. For maintenance denying an administrator, check the ingress client address, not a wider allowlist. For an unwritable Helm cache, set `HELM_CACHE_HOME="$INSTALL_DIR/helm-cache"`. For image acquisition failures, check the pinned digest and registry access.
 
 ## Removal
 
@@ -634,8 +645,7 @@ The complete static package interface is [interface.schema.json](chart/interface
 | `database.size` | `5Gi` on default storage class |
 | `database.secretName`, `database.adminSecretName` | `keycloak-database`, `keycloak-database-admin` |
 | `bootstrapAdminSecret` | `keycloak-bootstrap`; fresh initialization only |
-| `ingress.enabled`, `ingress.className`, `ingress.tlsSecretName` | `true`, `traefik`, `keycloak-tls` |
-| `tls.managed`, `tls.acmeServer` | `true`, Let's Encrypt production; false retains external certificate ownership |
+| `ingress.enabled`, `ingress.className`, `ingress.tlsSecretName` | `true`, `traefik`, `keycloak-tls`; Secret supplied before installation |
 | `ingress.maintenance`, `ingress.administratorSourceRanges` | `false`, `[]`; restriction needs a nonempty trustworthy allowlist |
 | `ingress.controllerNamespace`, `ingress.controllerPodLabels` | `kube-system`, `{app.kubernetes.io/name: traefik}` for NetworkPolicy |
 | `backup.repository` | Direct credential-free HTTPS Restic URL |
@@ -655,7 +665,7 @@ helm template "$RELEASE" "$CHART" --namespace "$NS" -f "$VALUES" \
   --show-only templates/connections.yaml
 ```
 
-They expose `services.<instance>.endpoints.https` (URL, hostname, ingress class/controller namespace, enabled/managed-TLS flags), `services.<instance>.oidc.issuer`, `backup.requests.<instance>` and `credentials.requirements/bindings.<instance>.<role>`. Requirements name keys, generated/external sources and required operations; bindings name actual namespace-local Secrets. Roles are database, databaseAdmin, bootstrapAdmin, backupReader, backupWriter and tls. Database requires username/password/database; administrator roles require username/password; backup roles require password/username/restPassword and optional ca.crt; TLS uses standard TLS keys.
+They expose `services.<instance>.endpoints.https` (URL, hostname, ingress class/controller namespace and enabled flag), `services.<instance>.oidc.issuer`, `backup.requests.<instance>` and `credentials.requirements/bindings.<instance>.<role>`. Requirements name keys, credential sources and required operations; bindings name actual namespace-local Secrets. Roles are database, databaseAdmin, bootstrapAdmin, backupReader, backupWriter and tls. Database requires username/password/database; administrator roles require username/password; backup roles require password/username/restPassword and optional ca.crt; TLS uses standard TLS keys from external or recovered material. The hostname and TLS Secret binding remain available when ingress is disabled.
 
 For composed backup, `backup.endpoint` selects a matching `resolved.backup.bindings.<instance>` with enabled/endpoint/repository/readerSecret/writerSecret. Explicit service Secret references win; contradictory destinations fail and explicit disablement wins. Refresh calculated bindings when choices change. Connection rendering ignores `resolved`, emits no deployment resources and creates no credentials, realm, client or repository. Native Keycloak administration must create/select the advertised realm and each consumer's actual client/callback configuration without resetting retained permissions.
 

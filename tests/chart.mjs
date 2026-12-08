@@ -105,32 +105,30 @@ check('release inventory accepts the selected artifact and rejects a different p
   v.services.keycloak.release = 0.6;
   rejects(v, /release must be string/);
 });
-check('managed TLS follows hostname changes even while application routing is withheld', () => {
-  const v = base();
-  v.services.keycloak = {hostname: 'accounts.example', ingress: {enabled: false, className: 'edge', tlsSecretName: 'accounts-tls'}, tls: {acmeServer: 'https://acme-staging-v02.api.letsencrypt.org/directory'}};
-  const {docs} = application(v);
-  const certificate = docs.find(d => d?.kind === 'Certificate');
-  const issuer = docs.find(d => d?.kind === 'Issuer');
-  assert.deepEqual(certificate.spec.dnsNames, ['accounts.example']);
-  assert.equal(certificate.spec.secretName, 'accounts-tls');
-  assert.equal(certificate.spec.issuerRef.name, issuer.metadata.name);
-  assert.equal(issuer.spec.acme.server, v.services.keycloak.tls.acmeServer);
-  assert.equal(issuer.spec.acme.solvers[0].http01.ingress.ingressClassName, 'edge');
-  const d = documents(render(v, {connections: true}))[0];
-  assert.equal(d.services.keycloak.endpoints.https.hostname, certificate.spec.dnsNames[0]);
-  assert.equal(d.services.keycloak.endpoints.https.ingressEnabled, false);
-  assert.deepEqual(d.credentials.requirements.keycloak.tls.sources, ['cert-manager']);
+check('HTTPS consumes supplied TLS Secrets even while application routing is withheld', () => {
+  for (const enabled of [true, false]) {
+    const v = base();
+    v.services.keycloak = {hostname: 'accounts.example', ingress: {enabled, className: 'edge', tlsSecretName: 'accounts-tls'}};
+    const {spec, docs} = application(v);
+    assert.equal(docs.some(d => ['Issuer', 'ClusterIssuer', 'Certificate'].includes(d?.kind)), false);
+    assert.equal(spec.configuration.hostname, 'https://accounts.example');
+    assert.equal(spec.ingress.tlsSecretName, 'accounts-tls');
+    const d = documents(render(v, {connections: true}))[0];
+    assert.equal(d.services.keycloak.endpoints.https.hostname, 'accounts.example');
+    assert.equal(d.services.keycloak.endpoints.https.url, 'https://accounts.example');
+    assert.equal(d.services.keycloak.endpoints.https.ingressEnabled, enabled);
+    assert.equal(Object.hasOwn(d.services.keycloak.endpoints.https, 'tlsManaged'), false);
+    assert.deepEqual(d.credentials.bindings.keycloak.tls, {secretName: 'accounts-tls'});
+    assert.deepEqual(d.credentials.requirements.keycloak.tls.sources, ['external', 'recovered']);
+    v.services.keycloak.ingress.tlsSecretName = '';
+    for (const connections of [false, true]) rejects(v, /tlsSecretName is required/, {connections});
+  }
 });
-check('external TLS leaves certificate ownership outside the release', () => {
-  const v = base(); v.services.keycloak.tls = {managed: false};
-  const {docs} = application(v);
-  assert.equal(docs.some(d => ['Issuer', 'Certificate'].includes(d?.kind)), false);
-  const d = documents(render(v, {connections: true}))[0];
-  assert.deepEqual(d.credentials.requirements.keycloak.tls.sources, ['external', 'recovered']);
-  v.services.keycloak.ingress = {enabled: false, tlsSecretName: ''};
-  application(v);
-  v.services.keycloak.tls.managed = true;
-  rejects(v, /tlsSecretName is required/);
+check('obsolete certificate settings are rejected in deployment and connection rendering', () => {
+  for (const tls of [{}, {managed: false}, {managed: true}, {acmeServer: 'https://acme.example/directory'}]) {
+    const v = base(); v.services.keycloak.tls = tls;
+    for (const connections of [false, true]) rejects(v, /services.keycloak.tls is unknown/, {connections});
+  }
 });
 check('explicit hostname wins; removing it restores current-domain derivation', () => {
   const v = base(); v.services.keycloak.hostname = 'accounts.example'; v.dns.root = 'changed.example';

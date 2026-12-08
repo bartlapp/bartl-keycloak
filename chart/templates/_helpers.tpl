@@ -77,9 +77,6 @@ database:
   adminSecretName: keycloak-database-admin
   size: 5Gi
 bootstrapAdminSecret: keycloak-bootstrap
-tls:
-  managed: true
-  acmeServer: https://acme-v02.api.letsencrypt.org/directory
 ingress:
   enabled: true
   className: traefik
@@ -165,8 +162,8 @@ backup:
 {{- if and (hasKey $service.backup "endpoint") (hasKey $service.backup "repository") -}}
   {{- fail (printf "services.%s.backup must select either endpoint or repository, not both" $instance) -}}
 {{- end -}}
-{{- if and (or $service.ingress.enabled $service.tls.managed) (not $service.ingress.tlsSecretName) -}}
-  {{- fail (printf "services.%s.ingress.tlsSecretName is required for ingress or managed TLS" $instance) -}}
+{{- if not $service.ingress.tlsSecretName -}}
+  {{- fail (printf "services.%s.ingress.tlsSecretName is required for HTTPS" $instance) -}}
 {{- end -}}
 {{- if and $service.ingress.maintenance (empty $service.ingress.administratorSourceRanges) -}}
   {{- fail (printf "services.%s.ingress.administratorSourceRanges is required for maintenance" $instance) -}}

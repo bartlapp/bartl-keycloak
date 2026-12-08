@@ -33,8 +33,7 @@ const stopped=async ns=>{assert.notEqual(ns,source,'historical source uses zero 
 // Each historical baseline retains its own released Helm interface.
 const installationFile=ns=>path.join(state,scope(ns),'installation.yaml');
 function candidateValues(values){
- const {identity,configuration,recoveryAdminSecret,application,...service}=structuredClone(values);
- service.tls={managed:false};
+ const {identity,configuration,recoveryAdminSecret,application,tls,...service}=structuredClone(values);
  return{installation:identity.installation,instance:identity.instance,services:{[identity.instance]:{...service,hostname:new URL(configuration.hostname).hostname}}};
 }
 async function saveInstallation(ns,values){
