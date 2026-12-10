@@ -17,11 +17,11 @@ umask 077
 
 Recover or replace on independent storage with the selected exact v1alpha2 package. The package restores the latest matching complete point and performs supported native migration automatically. Have target capacity, the target artifact, protected inputs and usable backup history available; for planned replacement, prepare these before interruption. The operator arranges source isolation and production cutover. The installation's operating agreement supplies interruption, data-loss and acceptance limits.
 
-| Recovery input | Supported contract |
-| --- | --- |
-| Point format | Format 1: one verified native PostgreSQL custom archive and its integrity/identity manifest. |
-| Keycloak source data | 26.6.1 or 26.6.2, with the matching immutable image identity below. |
-| PostgreSQL source | 17.6 with the package-pinned PostgreSQL image; PostgreSQL major changes are unsupported. |
+| Recovery input        | Supported contract                                                                                                                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Point format          | Format 1: one verified native PostgreSQL custom archive and its integrity/identity manifest.                                                                                                          |
+| Keycloak source data  | 26.6.1 or 26.6.2, with the matching immutable image identity below.                                                                                                                                   |
+| PostgreSQL source     | 17.6 with the package-pinned PostgreSQL image; PostgreSQL major changes are unsupported.                                                                                                              |
 | Destination procedure | Native Keycloak 26.6.2 startup migrates 26.6.1 directly or starts 26.6.2 state. No intermediate runtime image or operator-selected migration hop is needed for this pair. Downgrades are unsupported. |
 
 The format-1 image identities accepted by this package are:
@@ -38,9 +38,9 @@ Source and target keep the same `VALUES`, logical instance and hostname, but use
 
 Choose the starting mode:
 
-| Starting condition | Source handling |
-| --- | --- |
-| Reachable source | Resume it as described below, capture final writes with PostgreSQL running, then retire all source processes. |
+| Starting condition             | Source handling                                                                                                                                                 |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Reachable source               | Resume it as described below, capture final writes with PostgreSQL running, then retire all source processes.                                                   |
 | Lost or already retired source | Use independently retained inputs and a verified recovery point, without contacting the source. The operator keeps a returning source isolated from production. |
 
 The operator owns source isolation and production activation, including disaster recovery, under the contract's [responsibility boundaries](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#responsibility-boundaries) and [service authority and promotion](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#service-authority-and-promotion). Unreachability and DNS changes do not isolate a source. The reachable-source commands below assume Kubernetes administrative control and confirmed process termination, with ordinary users denied Kubernetes workload/CR mutation. Disable or pause external reconcilers, GitOps pipelines and scheduled scripts that could undo the selected stop intent. For a lost source, use the operator's infrastructure/dependency isolation measures; the target reconstructs independently and does not discover, contact, retire or prove exclusion of the predecessor. If source isolation is unresolved, keep production activation blocked, not independent target reconstruction.
@@ -379,38 +379,94 @@ INGRESS_IPV4=$(kubectl --context "$KUBE_CONTEXT" -n "$INGRESS_NAMESPACE" get ser
 printf '%s -> %s\n' "$KC_HOST" "$INGRESS_IPV4"
 ```
 
-Point the authorized hostname at the target ingress if its address changed. Verify authoritative and public answers for later HTTPS acceptance; certificate preparation is already complete and application ingress remains disabled until acceptance.
+Point the authorized hostname at the target ingress if its address changed. Certificate preparation is already complete and application ingress remains disabled until acceptance.
 
-For deSEC, inspect the existing A record. Patch only a record owned by this service that still points at the retired source:
+For hosting.de, use a separate record-management credential, not the certificate runtime key `HOSTINGDE_API_KEY`. The retained installation's `operations.dns[KC_HOST].address` must identify the retired source address; a live DNS answer alone does not establish ownership. If that retained address is absent or ambiguous, stop and reconcile the installation record before changing DNS. This sequence supports exactly one A record and no AAAA or CNAME at this hostname:
 
 ```bash
-export DNS_ZONE
+set +x
+: "${HOSTINGDE_OPERATOR_API_KEY:?Supply the authorized record-management key in the environment}"
+export HOSTINGDE_OPERATOR_API_KEY
 DNS_ZONE=${DNS_ZONE:-$(yq -er '.providers[.dns.provider].scope.zone // .dns.root' "$VALUES")}
-: "${DESEC_TOKEN:?Supply the authorized DNS token in the environment}"
-DNS_API="https://desec.io/api/v1/domains/$DNS_ZONE"
-DNS_SUBNAME=${KC_HOST%."$DNS_ZONE"}
-test "$DNS_SUBNAME.$DNS_ZONE" = "$KC_HOST"
-printf 'header = "Authorization: Token %s"\n' "$DESEC_TOKEN" |
-  curl --config - --fail --silent --show-error "$DNS_API/rrsets/$DNS_SUBNAME/A/" | jq .
+SOURCE_IPV4=$(KC_HOST="$KC_HOST" yq -er '.operations.dns[strenv(KC_HOST)].address' "$VALUES")
+case "$KC_HOST" in "$DNS_ZONE"|*."$DNS_ZONE") ;; *) exit 1 ;; esac
+for address in "$SOURCE_IPV4" "$INGRESS_IPV4"; do
+  jq -en --arg ip "$address" '$ip | split(".") |
+    length == 4 and all(.[]; test("^(0|[1-9][0-9]{0,2})$") and tonumber <= 255)' >/dev/null
+done
+DNS_API=https://secure.hosting.de/api/dns/v1/json
+hostingde_request() {
+  jq -ce '. + {authToken:env.HOSTINGDE_OPERATOR_API_KEY}' |
+    curl --fail --silent --show-error --connect-timeout 10 --max-time 20 \
+      --header 'Content-Type: application/json' --data-binary @- "$DNS_API/$1" |
+    jq -e 'if .status == "success" or .status == "pending" then .
+      else error("hosting.de request failed; reconcile before retrying") end'
+}
+hostingde_zone() {
+  jq -nc --arg zone "$DNS_ZONE" '{filter:{field:"zoneName",value:$zone},limit:2,page:1}' |
+    hostingde_request zonesFind |
+    jq -e --arg zone "$DNS_ZONE" '
+      select(.status == "success" and .response.totalEntries == 1) |
+      .response.data | select(length == 1) | .[0] |
+      select(.zoneConfig.name == $zone)'
+}
+DNS_BEFORE=$(hostingde_zone)
+jq -e '.zoneConfig.status == "active"' <<<"$DNS_BEFORE" >/dev/null
+DNS_RECORD=$(jq -ce --arg host "$KC_HOST" --arg source "$SOURCE_IPV4" --arg target "$INGRESS_IPV4" '
+  [.records[] | select(.name == $host and (.type == "A" or .type == "AAAA" or .type == "CNAME"))] |
+  select(length == 1) | .[0] |
+  select(.type == "A" and (.content == $source or .content == $target)) |
+  {id,name,type,ttl,content} |
+  select((.id | type == "string" and length > 0) and (.ttl | type == "number"))
+' <<<"$DNS_BEFORE")
+printf '%s\n' "$DNS_RECORD" | jq .
 ```
 
-If the address differs, patch the inspected record:
+Only the content of that exact record changes; its ID, name, type and TTL remain intact. Skip the write if the target already matches. A `pending` API response is not completion: reread the zone until it is active and the exact record matches. Do not retry an uncertain write; rerun the read and reconcile first.
 
 ```bash
-printf 'header = "Authorization: Token %s"\n' "$DESEC_TOKEN" |
-  curl --config - --fail --silent --show-error --request PATCH \
-    "$DNS_API/rrsets/$DNS_SUBNAME/A/" \
-    --json "$(jq -nc --arg ip "$INGRESS_IPV4" '{records: [$ip]}')"
-for resolver in ns1.desec.io ns2.desec.org; do
-  dig @"$resolver" "$KC_HOST" A +norecurse +noall +comments +answer
+DNS_EXPECTED=$(jq -c --arg ip "$INGRESS_IPV4" '.content = $ip' <<<"$DNS_RECORD")
+if [ "$DNS_RECORD" != "$DNS_EXPECTED" ]; then
+  jq -nc --arg zone "$DNS_ZONE" --argjson record "$DNS_EXPECTED" \
+    '{zoneName:$zone,recordsToAdd:[],recordsToDelete:[],recordsToModify:[$record]}' |
+    hostingde_request recordsUpdate | jq '{status}'
+fi
+DNS_READY=false
+for attempt in $(seq 1 30); do
+  DNS_AFTER=$(hostingde_zone)
+  if jq -e --arg host "$KC_HOST" --argjson expected "$DNS_EXPECTED" '
+    .zoneConfig.status == "active" and
+    ([.records[] | select(.name == $host and (.type == "A" or .type == "AAAA" or .type == "CNAME")) |
+      {id,name,type,ttl,content}] == [$expected])
+  ' <<<"$DNS_AFTER" >/dev/null; then
+    DNS_READY=true
+    break
+  fi
+  sleep 5
+done
+test "$DNS_READY" = true
+```
+
+A failed or exhausted check blocks installation. Verify all three hosting.de authorities and both public resolvers before continuing:
+
+```bash
+for resolver in ns1.hosting.de ns2.hosting.de ns3.hosting.de; do
+  for type in A AAAA CNAME; do
+    dig @"$resolver" "$KC_HOST" "$type" +norecurse +noall +comments +answer
+  done
+done
+for resolver in 1.1.1.1 8.8.8.8; do
+  for type in A AAAA CNAME; do
+    dig @"$resolver" "$KC_HOST" "$type" +noall +comments +answer
+  done
 done
 ```
 
-Check authoritative `aa` answers for the target address, then public resolution before installation:
+Require `NOERROR`, authoritative `aa` on all three authority replies, exactly the target A address, and no AAAA or CNAME answers. Public answers must match too; cached source answers require waiting for their TTL, not another write. After convergence, update only this hostname's retained address:
 
 ```bash
-dig @1.1.1.1 +short "$KC_HOST" A
-dig @8.8.8.8 +short "$KC_HOST" A
+KC_HOST="$KC_HOST" INGRESS_IPV4="$INGRESS_IPV4" yq -i \
+  '.operations.dns[strenv(KC_HOST)].address = strenv(INGRESS_IPV4)' "$VALUES"
 ```
 
 Create the target CR with explicitly selected **new** intent before controller execution. Do not copy the source CR or its stopped settings. Follow [Select initial runtime intent before controller execution](README.md#select-initial-runtime-intent-before-controller-execution), choosing `INITIAL_RUNNING=true INITIAL_REPLICAS=1`; its native `create` rejects an occupied CR. Keep the selected target's static ingress disabled, maintenance true and schedules suspended as recorded above, then run its Helm install command.
@@ -638,4 +694,3 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o j
 ```
 
 Runtime intent remains the explicit start selected above. The retained source configuration and the direct temporary edits now have separate, explicit return paths; neither Helm reapplication nor Helm rollback substitutes for them.
-
