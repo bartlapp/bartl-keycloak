@@ -17,7 +17,7 @@ These procedures require `keycloak.bartl.sh/v1alpha2` and a chart that consumes 
 
 Use workstation Bash with the [operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#check-the-workstation). Run the commands on the workstation unless a step names another location.
 
-Start with a cluster prepared through the [K3s base installation](https://github.com/bartlapp/base-k3s/blob/main/README.md), or prepare [supplied access to a compatible cluster](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#use-supplied-cluster-access).
+Start with a cluster prepared through the [K3s base installation](https://github.com/bartlapp/base-k3s/blob/main/README.md), or prepare [supplied access to a compatible cluster](https://github.com/bartlapp/bartl-app/blob/main/docs/installation-access.md#use-supplied-cluster-access).
 
 The supplied cluster must provide a default persistent StorageClass, Traefik with its Middleware CRD, preserved client source addresses and enforced NetworkPolicy. Prepare the configured Kubernetes TLS Secret before installation, through separate certificate issuance or a supplied certificate and key as described below. Supplied certificates do not require cert-manager. Ensure capacity for the configured database volume, an equally sized capture volume and application/worker resources before installation. Recovery also requires the [target isolation prerequisites](RECOVERY.md#3-prepare-independent-target-access-storage-and-credentials).
 
@@ -221,12 +221,12 @@ yq -i '.services[strenv(INSTANCE)].backup.repository = strenv(REPOSITORY)' "$VAL
 
 Supply one `repository/` directory under `INSTALL_DIR`, containing:
 
-| File | Content |
-| --- | --- |
-| `password` | The independently retained Restic encryption password |
-| `username` | The repository-scoped transport username; with native `rest-server --private-repos`, exactly the repository name (`keycloak` above) |
-| `restPassword` | That user's transport password, independent of the encryption password |
-| `ca.crt` | The repository's private CA certificate, only when needed |
+| File           | Content                                                                                                                             |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `password`     | The independently retained Restic encryption password                                                                               |
+| `username`     | The repository-scoped transport username; with native `rest-server --private-repos`, exactly the repository name (`keycloak` above) |
+| `restPassword` | That user's transport password, independent of the encryption password                                                              |
+| `ca.crt`       | The repository's private CA certificate, only when needed                                                                           |
 
 Use the same append-only transport credential for backup and recovery. The `backup.readerSecret` and `backup.writerSecret` fields bind operations, not different permission roles; both default to `keycloak-backup`. Explicit Secret bindings remain supported; the procedure creates each distinct named Secret from the same input directory. Compatible external append-only endpoints are supported. Keep destructive maintenance access separate from application credentials. Use native locking, never `--no-lock` or automatic unlock.
 
@@ -634,20 +634,20 @@ Application removal leaves the cluster and its charges intact. For authorized cl
 
 The complete static package interface is [interface.schema.json](chart/interface.schema.json), with static defaults in [the chart helpers](chart/templates/_helpers.tpl). Omission restores static defaults/derivation, maps merge by key, lists replace, and explicit false remains effective. Unknown fields under the selected service fail; unrelated services and resource metadata remain untouched. Runtime `spec.running` (creation default true) and `spec.application.replicas` (creation default 1) belong only to the v1alpha2 CR, never Helm values.
 
-| Input under `services.<instance>` | Default or purpose |
-| --- | --- |
-| `hostname`, `realm` | `login.<dns.root>`; installation ID for advertised realm/issuer, not automatic realm creation |
-| `release` | Optional assertion that the service uses the selected chart version |
-| `database.size` | `5Gi` on default storage class |
-| `database.secretName`, `database.adminSecretName` | `keycloak-database`, `keycloak-database-admin` |
-| `bootstrapAdminSecret` | `keycloak-bootstrap`; fresh initialization only |
-| `ingress.enabled`, `ingress.className`, `ingress.tlsSecretName` | `true`, `traefik`, `keycloak-tls`; Secret supplied before installation |
-| `ingress.maintenance`, `ingress.administratorSourceRanges` | `false`, `[]`; restriction needs a nonempty trustworthy allowlist |
-| `ingress.controllerNamespace`, `ingress.controllerPodLabels` | `kube-system`, `{app.kubernetes.io/name: traefik}` for NetworkPolicy |
-| `backup.repository` | Direct credential-free HTTPS Restic URL |
-| `backup.enabled` | Omitted enables a supplied repository/binding; false disables even with a stale binding |
-| `backup.readerSecret`, `backup.writerSecret` | Both `keycloak-backup`; recovery/capture operation bindings to the same repository-scoped append-only Secret |
-| `backup.schedule`, `backup.timeZone`, `backup.suspend` | `0 2 * * *`, `UTC`, `false` |
+| Input under `services.<instance>`                               | Default or purpose                                                                                           |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `hostname`, `realm`                                             | `login.<dns.root>`; installation ID for advertised realm/issuer, not automatic realm creation                |
+| `release`                                                       | Optional assertion that the service uses the selected chart version                                          |
+| `database.size`                                                 | `5Gi` on default storage class                                                                               |
+| `database.secretName`, `database.adminSecretName`               | `keycloak-database`, `keycloak-database-admin`                                                               |
+| `bootstrapAdminSecret`                                          | `keycloak-bootstrap`; fresh initialization only                                                              |
+| `ingress.enabled`, `ingress.className`, `ingress.tlsSecretName` | `true`, `traefik`, `keycloak-tls`; Secret supplied before installation                                       |
+| `ingress.maintenance`, `ingress.administratorSourceRanges`      | `false`, `[]`; restriction needs a nonempty trustworthy allowlist                                            |
+| `ingress.controllerNamespace`, `ingress.controllerPodLabels`    | `kube-system`, `{app.kubernetes.io/name: traefik}` for NetworkPolicy                                         |
+| `backup.repository`                                             | Direct credential-free HTTPS Restic URL                                                                      |
+| `backup.enabled`                                                | Omitted enables a supplied repository/binding; false disables even with a stale binding                      |
+| `backup.readerSecret`, `backup.writerSecret`                    | Both `keycloak-backup`; recovery/capture operation bindings to the same repository-scoped append-only Secret |
+| `backup.schedule`, `backup.timeZone`, `backup.suspend`          | `0 2 * * *`, `UTC`, `false`                                                                                  |
 
 `deployment` selects placement, instance and package from the installation record and checks the Helm namespace/release and chart version. Deployment-specific static overrides may select `ingressEnabled`, `maintenance` and `backupSuspend`; neither service values nor `operations.deployments.<deployment>` may set running or replicas.
 
