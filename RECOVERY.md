@@ -1,6 +1,6 @@
 # Keycloak recovery and replacement
 
-Use this runbook with a selected `keycloak.bartl.sh/v1alpha2` package that consumes a supplied TLS Secret without owning certificate issuance, on independent empty storage, for replacement and supported replacement upgrades. The [README](README.md) owns acquisition, the API and Secret-only interface prerequisites and routine operation; [release records](https://github.com/bartlapp/bartl-keycloak/releases) own version-specific qualification and limits. A resumed recovery keeps its recorded exact target package rather than resolving latest again. Older selected releases use their matching prior procedure.
+Use this runbook with the [README prerequisites](README.md#prerequisites) and a selected `keycloak.bartl.sh/v1alpha2` package on independent empty storage. The [README](README.md) owns acquisition and routine operation; [release records](https://github.com/bartlapp/bartl-keycloak/releases) identify version-specific qualification and limits.
 
 ## Before starting
 
@@ -15,7 +15,7 @@ umask 077
 
 ## Recover or replace a deployment
 
-Recover or replace on independent storage with the selected exact v1alpha2 package. The package restores the latest matching complete point and performs supported native migration automatically. Have target capacity, the target artifact, protected inputs and usable backup history available; for planned replacement, prepare these before interruption. The operator arranges source isolation and production cutover. The installation's operating agreement supplies interruption, data-loss and acceptance limits.
+The package restores the latest matching complete point and performs supported native migration automatically. For planned replacement, prepare capacity, the target artifact, protected inputs and usable backup history before interruption. Use the installation's agreed interruption, data-loss and acceptance limits.
 
 | Recovery input        | Supported contract                                                                                                                                                                                    |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -32,7 +32,7 @@ quay.io/keycloak/keycloak:26.6.2@sha256:f9ba7b2af90db8dc749a57ca9aedca51e840cb92
 docker.io/library/postgres:17.6@sha256:00bc86618629af00d2937fdc5a5d63db3ff8450acf52f0636ec813c7f4902929
 ```
 
-Source package/API versions are provenance, not migration hops or management state to adopt. The selected destination chart pins its required runtime/worker images; retain those immutable artifacts independently.
+Retain the destination chart and its pinned runtime/worker images independently.
 
 Source and target keep the same `VALUES`, logical instance and hostname, but use independent namespaces, PVCs, database passwords and deployment intent. Another namespace on the same host does not establish host/provider-loss protection.
 
@@ -43,7 +43,7 @@ Choose the starting mode:
 | Reachable source               | Resume it as described below, capture final writes with PostgreSQL running, then retire all source processes.                                                   |
 | Lost or already retired source | Use independently retained inputs and a verified recovery point, without contacting the source. The operator keeps a returning source isolated from production. |
 
-The operator owns source isolation and production activation, including disaster recovery, under the contract's [responsibility boundaries](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#responsibility-boundaries) and [service authority and promotion](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#service-authority-and-promotion). Unreachability and DNS changes do not isolate a source. The reachable-source commands below assume Kubernetes administrative control and confirmed process termination, with ordinary users denied Kubernetes workload/CR mutation. Disable or pause external reconcilers, GitOps pipelines and scheduled scripts that could undo the selected stop intent. For a lost source, use the operator's infrastructure/dependency isolation measures; the target reconstructs independently and does not discover, contact, retire or prove exclusion of the predecessor. If source isolation is unresolved, keep production activation blocked, not independent target reconstruction.
+The operator owns [source isolation and activation](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#service-authority-and-promotion). Unreachability and DNS changes do not isolate a source. The reachable-source commands require Kubernetes administrative control, with ordinary users denied workload/CR mutation. Pause reconcilers, GitOps pipelines and scheduled scripts that could undo the stop intent. For a lost source, use independent infrastructure/dependency controls. Unresolved isolation blocks production activation, not independent reconstruction.
 
 For secondary recovery, use that repository's URL, credentials, encryption key and full **destination** snapshot ID (also after `restic copy`). Verify the matching point before reconstruction; lookup or integrity errors stop startup.
 
@@ -86,7 +86,7 @@ INGRESS_NAMESPACE=$(yq -er '.services[strenv(INSTANCE)].endpoints.https.controll
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o yaml
 ```
 
-Retain the selected source context and complete service configuration before changing target inputs. This includes any legacy `tls.managed` and `tls.acmeServer` choices:
+Retain the selected source context and complete service configuration before changing target inputs:
 
 ```bash
 SOURCE_DEPLOYMENT=$DEPLOYMENT
@@ -116,7 +116,7 @@ SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -e '.services[strenv(SOURCE_INSTANCE)] != 
 
 Use retained source PVC/PV identities where available. A return is possible only after restoring the source directory's approved selector and independent cluster access; a protected-input copy alone is not a source context.
 
-**Choose the target.** Choose an unused deployment key and an unoccupied blue/green namespace on the supplied target cluster. Slots exchange roles only after a retention decision releases the previous placement; never delete an occupied slot to make creation pass. A source using a pre-v1alpha2 CRD requires a **new target cluster**. No CRD conversion, stored-object migration or adoption is part of this procedure. The registry command below resolves the latest stable chart once, independently of the source's retained package, and checks the required API and Secret-only interface before recording the target version. A failed check blocks this procedure pending a compatible stable release; do not substitute a prerelease. Keep the source package entry unchanged and reuse the retained target version on resumption. For an unpublished qualification candidate only, supply its verified archive through `TARGET_CHART_ARCHIVE`.
+**Choose the target.** Choose an unused deployment key and an unoccupied blue/green namespace on the prepared target cluster. Keep occupied slots until their retention decision permits release. Acquire the latest stable chart once and keep that exact target version on resumption, leaving the source package entry unchanged. For qualification, supply a verified archive through `TARGET_CHART_ARCHIVE`.
 
 ```bash
 set -euo pipefail
@@ -180,9 +180,9 @@ rm -r "$TARGET_CHART_STAGE"
 direnv allow "$TARGET_DIR"
 ```
 
-The target selector is prepared and approved, but not entered. A reachable source remains selected for final capture and retirement. Package entries are immutable release identities: reuse an exact match, and give a different artifact a new package key rather than rewriting the source's entry.
+The target selector is approved but not entered; a reachable source remains selected for final capture and retirement.
 
-For an already v1alpha2 source, inspect both installed and target CRD definitions before interruption and require compatibility for every remaining controller. Never let a new Helm install overwrite an incompatible cluster-wide definition. If compatibility cannot be established, choose a new target cluster. A separate namespace does not isolate the CRD.
+On a shared cluster, require CRD compatibility with every remaining controller; a separate namespace does not isolate it. If compatibility cannot be established, use a new target cluster.
 
 For a replacement on the source's supplied cluster, compare the installed definition with a server-normalized dry run of the retained target definition. This includes Kubernetes defaults without changing the shared CRD:
 
@@ -212,7 +212,7 @@ The supported package's native NetworkPolicy limits Keycloak egress to its own P
 
 For a lost or already retired source, skip these source commands and continue at [Prepare independent target access](#3-prepare-independent-target-access-storage-and-credentials); the operator handles source isolation independently. For a reachable source, exclude concurrent Helm and manual backup operations during handover.
 
-The source is still selected. For a v1alpha2 source, suspend schedules/withdraw access using its durable static CR settings, then reduce only Keycloak:
+With the source still selected, suspend schedules, withdraw access and reduce only Keycloak:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" patch keycloakapplication/keycloak --type=merge \
@@ -227,9 +227,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,jobs
 kubectl --context "$KUBE_CONTEXT" -n "$NS" rollout status statefulset/keycloak-db --timeout=5m
 ```
 
-For a pre-v1alpha2 source, the patch above uses only its already supported replica/ingress/backup fields; do not send it `spec.running`. With released 0.8.0, Keycloak-only zero may report its historical Stopped condition; still require Quiescent, no Keycloak/worker processes and ready PostgreSQL. Keep its exact retained package/API unchanged; its [release-specific instructions](https://github.com/bartlapp/bartl-keycloak/blob/v0.8.0/README.md) remain authoritative. Target reconstruction uses backup data, never source Kubernetes state.
-
-Confirm graceful drain, current-generation `Quiescent=True`, no Keycloak process or unresolved native Job and failed public login, including previously established connections. PostgreSQL must remain ready and `spec.running` true on v1alpha2 for final capture. Whole-application Stopped is deliberately not the condition at this stage. Resolve uncertain Jobs first; do not force-delete Pods to pass.
+Confirm graceful drain, current-generation `Quiescent=True`, no Keycloak process or unresolved native Job and failed public login, including established connections. PostgreSQL must remain ready with `spec.running: true` for final capture. Resolve uncertain Jobs first; do not force-delete Pods to pass.
 
 ```bash
 FINAL="keycloak-final-$(date -u +%Y%m%d%H%M%S)"
@@ -240,7 +238,7 @@ jq -e '.snapshotID | test("^[a-f0-9]{64}$")' "$SOURCE_DIR/backup-result.json"
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pvc -o json > "$SOURCE_DIR/source-pvc.json"
 ```
 
-After a verified final backup and completed Jobs, stop the **whole v1alpha2 source** and retain durable stop intent:
+After a verified final backup and completed Jobs, stop the whole source:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" patch keycloakapplication/keycloak \
@@ -252,22 +250,11 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" wait --for=delete pod \
   -l app.kubernetes.io/name=keycloak-controller --timeout=5m
 ```
 
-For a pre-v1alpha2 source, use **only** this branch after its final verified capture, not the `spec.running` patch above:
-
-```bash
-kubectl --context "$KUBE_CONTEXT" -n "$NS" scale deployment/keycloak-controller --replicas=0
-kubectl --context "$KUBE_CONTEXT" -n "$NS" wait --for=delete pod \
-  -l app.kubernetes.io/name=keycloak-controller --timeout=5m
-kubectl --context "$KUBE_CONTEXT" -n "$NS" scale statefulset/keycloak-db --replicas=0
-kubectl --context "$KUBE_CONTEXT" -n "$NS" wait --for=delete pod/keycloak-db-0 --timeout=5m
-kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,jobs,ingresses
-```
-
-Keep the original API/package unchanged. Require no source component or native worker still running. Keep source PVCs intact and all restart automation disabled. A stop request or an earlier backup receipt is not confirmation of retirement; inspect actual stopped processes and excluded restart paths.
+Require no source component or native worker still running. Keep source PVCs intact and restart automation disabled.
 
 #### 3. Prepare independent target access, storage and credentials
 
-For source-loss recovery, use independently retained deployment, cluster, package and protected-input bindings without contacting the source. Unresolved isolation does not block independent reconstruction or restricted acceptance; it still blocks production activation. Neither unreachability nor a receipt establishes isolation.
+Use independently retained deployment, cluster, package and protected-input bindings for source-loss recovery, without contacting the source.
 
 Select the full ID of the latest verified matching snapshot in the target repository. For the final primary capture:
 
@@ -302,22 +289,6 @@ SOURCE_SERVICE_RELEASE=$(SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -r '.services[str
 if [ -n "$SOURCE_SERVICE_RELEASE" ]; then
   SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -i '.services[strenv(SOURCE_INSTANCE)].release = strenv(TARGET_PACKAGE_VERSION)' "$VALUES"
 fi
-```
-
-After retiring a legacy source, remove only that logical service's obsolete runtime and certificate-issuance inputs before target rendering. Do not copy runtime inputs into the target's new runtime intent; the target consumes a separately prepared TLS Secret:
-
-```bash
-SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -i '
-  del(.services[strenv(SOURCE_INSTANCE)].application,
-      .services[strenv(SOURCE_INSTANCE)].running,
-      .services[strenv(SOURCE_INSTANCE)].replicas,
-      .services[strenv(SOURCE_INSTANCE)].tls) |
-  .deployments as $deployments |
-  del(.operations.deployments[] | select(key as $id |
-    $deployments[$id].instance == strenv(SOURCE_INSTANCE)) | .running) |
-  del(.operations.deployments[] | select(key as $id |
-    $deployments[$id].instance == strenv(SOURCE_INSTANCE)) | .replicas)
-' "$VALUES"
 ```
 
 Enter the prepared target **deployment** directory, keeping the same `VALUES`:
@@ -570,7 +541,7 @@ jq -e --arg previous "$EXPECTED_SNAPSHOT" \
 
 Check the receipt for successful readback and target application/PVC identities distinct from the source. The target is now accepted under restricted access, with ordinary access closed and scheduled backups suspended. In a composed installation, pause here until the coordinator has accepted the dependent services; keep outbound isolation and source retirement enforced.
 
-The native results and PVC output are temporary comparison inputs, not an inventory ledger. Keep the selected snapshot input, deployment/package/cluster bindings and protected-input references independently available. Do not retain acceptance flags or elapsed-time measurements in `installation.yaml`.
+Keep the selected snapshot, deployment/package/cluster bindings and protected-input references independently available.
 
 #### 6. Open service
 
@@ -591,8 +562,6 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" wait keycloakapplication/keycloak --f
 Verify current-generation Ready, normal client access and the restored schedule. Retain the canonical target bindings, selected snapshot input and protected target inputs independently. JSON/API output files are disposable comparison inputs. Keep the source stopped until retention or destruction is authorized.
 
 #### Interrupted cutover and a returning source
-
-These are operator observations and actions for an actual interrupted cutover or returning source, not additional package qualification cases. They do not replace the operator's infrastructure/dependency isolation measures or make the target responsible for proving predecessor exclusion.
 
 After any lost acknowledgement, do not infer which generation is active from DNS or a local receipt. Re-enter each reachable deployment's approved selector and inspect the live CR UID, `spec.running`, replica intent, ingress, component Pods, native Jobs and PVC/PV bindings. Inspect authoritative DNS and actual allowed/denied HTTPS paths. Keep the old source stopped and its controller at zero.
 
@@ -667,7 +636,7 @@ SOURCE_CR_UID=$(kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$SOURCE_CON
 
 Keep `SOURCE_CONTEXT` explicit in every source command and verify the API endpoint below before mutation. Public-profile access uses its encrypted ExecCredential through the existing exec binding; supplied-kubeconfig access keeps its existing mode. Neither path recreates a plaintext bootstrap kubeconfig. If the source binding is absent or native identity is ambiguous, stop and resolve approved access and authority rather than reconstructing them from DNS.
 
-A reachable returning v1alpha2 source is re-retired through its recorded context, without starting its controller or database first:
+Re-retire a reachable returning source through its recorded context, without starting its controller or database:
 
 ```bash
 test "$(kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$SOURCE_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')" = "$SOURCE_API"
@@ -677,7 +646,7 @@ kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$SOURCE_CONTEXT" -n "$SOURC
 kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$SOURCE_CONTEXT" -n "$SOURCE_NAMESPACE" get pods,jobs,ingresses
 ```
 
-Check the source's retained whole-stop intent and actual component/worker termination; a stop request alone is not confirmation. If any source execution or effect is observed, the operator isolates its production dependency credentials/access through the approved infrastructure/dependency interfaces and stops target activation until authority is resolved. For an older source, do not restart its controller: repeat the recorded controller-then-database retirement commands and keep all restart automation excluded. If source access is unavailable, the operator uses independent isolation measures rather than treating these Kubernetes commands or target status as proof of exclusion.
+Confirm retained whole-stop intent and actual component/worker termination. If source execution or effects are observed, isolate its production dependencies and stop target activation until authority is resolved. If source access is unavailable, use independent isolation controls.
 
 #### Failure and bounded return to the source
 
@@ -697,7 +666,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,jobs
 
 Confirm target stop, no unresolved work and withdrawal of its production effects before starting the source.
 
-Restore the source's complete retained service configuration before returning, including its version assertion, access settings and any legacy `tls.managed`/`tls.acmeServer` choices. The saved object predates target-input cleanup, so an old chart retains its external-certificate or staging selection rather than reverting to defaults:
+Restore the source's retained service configuration, including its version assertion and access settings:
 
 ```bash
 SOURCE_SERVICE_CONFIGURATION="$SOURCE_SERVICE_CONFIGURATION" SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -i \
@@ -710,7 +679,7 @@ Explicitly enter the retained source deployment directory, not the example defau
 cd "$SOURCE_DIR"
 ```
 
-Wait for the next shell prompt. Require the retained selector and independent cluster access; no chart acquisition is needed to return a v1alpha2 source:
+Wait for the next shell prompt. Require the retained selector and independent cluster access:
 
 ```bash
 test "$DEPLOYMENT" = "$SOURCE_DEPLOYMENT"
@@ -720,20 +689,6 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" patch keycloakapplication/keycloak --
   -p "$(jq -nc --arg cidr "$ADMIN_CIDR" '{spec:{running:true,application:{replicas:1},ingress:{enabled:true,maintenance:true,administratorSourceRanges:[$cidr]},backup:{suspend:true}}}')"
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait keycloakapplication/keycloak --for=condition=Ready --timeout=10m
 ```
-
-For an authorized pre-v1alpha2 source return, use this branch **instead of** the running-intent block above:
-
-```bash
-test "$DEPLOYMENT" = "$SOURCE_DEPLOYMENT"
-kubectl --context "$KUBE_CONTEXT" -n "$NS" scale statefulset/keycloak-db --replicas=1
-kubectl --context "$KUBE_CONTEXT" -n "$NS" rollout status statefulset/keycloak-db --timeout=5m
-kubectl --context "$KUBE_CONTEXT" -n "$NS" patch keycloakapplication/keycloak --type=merge \
-  -p "$(jq -nc --arg cidr "$ADMIN_CIDR" '{spec:{application:{replicas:1},ingress:{enabled:true,maintenance:true,administratorSourceRanges:[$cidr]},backup:{suspend:true}}}')"
-kubectl --context "$KUBE_CONTEXT" -n "$NS" scale deployment/keycloak-controller --replicas=1
-kubectl --context "$KUBE_CONTEXT" -n "$NS" wait keycloakapplication/keycloak --for=condition=Ready --timeout=10m
-```
-
-An incompatible source CRD remains on its original cluster.
 
 Return the hostname to the source ingress address if different. Verify trusted TLS, current-generation Ready and useful behavior under restriction before reopening access and schedules. A lost source without independent access is not a fallback.
 
@@ -747,4 +702,4 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o j
     '.spec.ingress == $expected.spec.ingress and .spec.backup == $expected.spec.backup'
 ```
 
-Runtime intent remains the explicit start selected above. The retained source configuration and the direct temporary edits now have separate, explicit return paths; neither Helm reapplication nor Helm rollback substitutes for them.
+Runtime intent remains the explicit start selected above.

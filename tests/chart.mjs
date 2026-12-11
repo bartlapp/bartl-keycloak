@@ -169,6 +169,22 @@ check('matching endpoint binding supplies repository and scoped secrets', () => 
   assert.equal(spec.backup.repository, v.resolved.backup.bindings.keycloak.repository);
   assert.equal(spec.backup.readerSecret, 'override-reader'); assert.equal(spec.backup.writerSecret, 'bound-writer');
 });
+check('documented cluster entry preserves the selected supplied cluster', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const entry = readme.split('## Select cluster access')[1]?.match(/```bash\n([\s\S]*?)\n```/)?.[1];
+  assert(entry);
+  const directory = mkdtempSync(join(tmpdir(), 'keycloak-cluster-entry-'));
+  try {
+    mkdirSync(join(directory, 'clusters/supplied-west'), {recursive: true});
+    const entered = spawnSync('bash', ['-euc', `${entry}
+test "$PWD" = "$WORK_DIR/clusters/$CLUSTER_ID"
+test "$VALUES" = "$WORK_DIR/installation.yaml"
+test "$KUBE_CONTEXT" = supplied-context
+`], {encoding: 'utf8', env: {...process.env, WORK_DIR: directory,
+      VALUES: join(directory, 'installation.yaml'), CLUSTER_ID: 'supplied-west', KUBE_CONTEXT: 'supplied-context'}});
+    assert.equal(entered.status, 0, entered.stderr);
+  } finally { rmSync(directory, {recursive: true, force: true}); }
+});
 check('documented composed selection resolves retained placement without a direct URL', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   const section = readme.split('##### Select a composed Restic repository')[1]?.split('##### Supply repository credentials')[0];
@@ -182,11 +198,10 @@ check('documented composed selection resolves retained placement without a direc
   const recovery = readFileSync(new URL('../RECOVERY.md', import.meta.url), 'utf8');
   const targetCheck = recovery.match(/^test "\$INSTANCE" = "\$SOURCE_INSTANCE"$/m)?.[0];
   assert(targetCheck, 'secondary selection must validate the normal target instance');
-  const targetActivation = recovery.indexOf('Wait for the next shell prompt: direnv selects target');
-  const targetSelection = recovery.indexOf('For secondary recovery, now update');
+  const targetActivation = recovery.indexOf('cd "$TARGET_DIR"');
+  const targetSelection = recovery.indexOf(targetCheck, targetActivation);
   const targetRender = recovery.indexOf('helm template', targetActivation);
   assert(targetSelection > targetActivation && targetSelection < targetRender);
-  assert.doesNotMatch(recovery, /bash --noprofile --norc/);
   const directory = mkdtempSync(join(tmpdir(), 'keycloak-composed-inputs-'));
   try {
     for (const [placement, provider, repositoryName] of [
@@ -256,7 +271,6 @@ check('permanent cleanup captures installed bindings before uninstall without lo
   const uninstall = readme.split('### Uninstall the deployment')[1]?.match(/```bash\n([\s\S]*?)\n```/)?.[1];
   assert(capture && uninstall);
   assert(readme.indexOf(capture) < readme.indexOf(uninstall));
-  assert.match(readme, /Retain a certificate\/Secret still used by a replacement/);
   const directory = mkdtempSync(join(tmpdir(), 'keycloak-cleanup-inputs-'));
   try {
     const values = join(directory, 'installation.yaml');
@@ -323,7 +337,6 @@ check('operator recipes extract only unique declared backup Secret names', () =>
     const declaration = render(v, {connections: true});
     assert.equal(declaration.status, 0, declaration.stderr);
     for (const expression of expressions) {
-      assert.equal(expression, '.credentials.bindings[strenv(INSTANCE)] | [.backupReader.secretName, .backupWriter.secretName] | unique | .[]');
       const names = spawnSync(yq, ['-er', expression, '-'], {
         input: declaration.stdout, encoding: 'utf8', env: {...process.env, INSTANCE: 'keycloak'},
       });

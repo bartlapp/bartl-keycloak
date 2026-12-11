@@ -2,7 +2,7 @@
 
 Keycloak over HTTPS with its own PostgreSQL database. The package initializes empty state, reconstructs from a configured backup and performs supported native migrations.
 
-These procedures require `keycloak.bartl.sh/v1alpha2` and a chart that consumes a supplied TLS Secret without owning certificate issuance. New installations resolve the latest stable chart once and retain its exact version; resumption and operation reuse that selection. The acquired chart must pass the API and Secret-only interface checks below before installation. If the latest stable chart fails either check, this walkthrough is blocked pending a compatible stable release; do not substitute a prerelease. Older selected releases use their matching prior procedure. [Release records](https://github.com/bartlapp/bartl-keycloak/releases) own version-specific qualification and limits.
+This procedure requires `keycloak.bartl.sh/v1alpha2` and a chart that consumes a supplied TLS Secret. Resolve the latest stable chart once and retain its exact version for operation and resumption. The acquisition checks below reject an incompatible interface. [Release records](https://github.com/bartlapp/bartl-keycloak/releases) identify version-specific qualification and limits.
 
 - [Prerequisites](#prerequisites)
 - [Install a new deployment](#install-a-new-deployment)
@@ -21,17 +21,17 @@ Start with a cluster prepared through the [K3s base installation](https://github
 
 The supplied cluster must provide a default persistent StorageClass, Traefik with its Middleware CRD, preserved client source addresses and enforced NetworkPolicy. Prepare the configured Kubernetes TLS Secret before installation, through separate certificate issuance or a supplied certificate and key as described below. Supplied certificates do not require cert-manager. Ensure capacity for the configured database volume, an equally sized capture volume and application/worker resources before installation. Recovery also requires the [target isolation prerequisites](RECOVERY.md#3-prepare-independent-target-access-storage-and-credentials).
 
-Directory entry selects retained context; chart acquisition remains explicit.
-
 For backup, supply a compatible HTTPS Restic repository and its protected inputs.
 
 ## Select cluster access
 
+Use the installation and cluster selected during prerequisite preparation:
+
 ```bash
-cd "$HOME/bartl/acme/acme-installation/clusters/cluster-1"
+cd "${WORK_DIR:?Select the installation first}/clusters/${CLUSTER_ID:?Select the cluster first}"
 ```
 
-Use the actual retained cluster directory. Continue at the next prompt, then check access:
+Continue at the next prompt so direnv loads the selected cluster access, then check it:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" get nodes
@@ -48,7 +48,7 @@ umask 077
 
 ### Obtain the release
 
-The registry command resolves the latest stable chart, excluding prereleases. Its API and Secret-only interface checks are delivery prerequisites, not permission to fall back to a development release. For an unpublished qualification candidate only, supply its verified archive through `CHART_ARCHIVE` instead. Retain the resolved version below; do not resolve latest again during the operation or on resumption.
+Acquire the latest stable chart, or supply a verified qualification candidate through `CHART_ARCHIVE`. Keep the resolved version for this installation.
 
 ```bash
 mkdir -p "$WORK_DIR/packages"
@@ -67,13 +67,13 @@ export PACKAGE_VERSION
 PACKAGE_VERSION=$(helm show chart "$CHART_STAGE/bartl-keycloak" | yq -er '.version')
 ```
 
-After choosing the package key below, promote the complete chart to its version-specific cache. The registry supplies charts and images; cached files need no independent archive.
+After choosing the package key below, move the chart into its version-specific cache.
 
 ### Configure the installation
 
 Choose unused deployment and instance keys and a new namespace. Reuse a package key only when its recorded chart and version match the acquired artifact; otherwise choose an unused package key. `INSTANCE` identifies the logical Keycloak service; `DEPLOYMENT` identifies this placement. The supported Helm release name is `keycloak`, one per namespace.
 
-The compound command records the choices, creates the selector and enters the deployment directory before direnv reloads at the next prompt. An ordinary deployment uses the instance directory; a different deployment key uses a nested replacement directory. The selector contains no copied configuration.
+The block records the choices and enters the deployment directory before direnv reloads. A different deployment key uses a nested replacement directory.
 
 ```bash
 {
@@ -121,7 +121,7 @@ cd "$DEPLOYMENT_DIR"
 
 Wait for the next shell prompt: direnv loads the deployment, including `INSTALL_DIR` and the normalized chart root `CHART`.
 
-After the creation block above has initialized the service entry, set hostname, storage, ingress TLS Secret or backup schedule/time-zone overrides under `services.<instance>`; see the [input reference](#helm-inputs-and-connections). Do not precreate a service entry before that block. Select a repository later at [External backup inputs](#external-backup-inputs), using either the direct or composed branch. The default hostname is `login.<dns.root>`. Derive the hostname and credential names from the selected chart:
+Set hostname, storage, ingress TLS Secret or backup schedule/time-zone overrides under the newly created `services.<instance>` entry; see the [input reference](#helm-inputs-and-connections). Select backup later through either [external backup inputs](#external-backup-inputs) branch. The default hostname is `login.<dns.root>`. Derive the hostname and credential names from the selected chart:
 
 ```bash
 helm template "$RELEASE" "$CHART" --namespace "$NS" -f "$VALUES" \
@@ -177,7 +177,7 @@ for resolver in ns1.desec.io ns2.desec.org; do
 done
 ```
 
-For every DNS provider, verify and retain the authorized source assignment after record creation or reuse. Read the actual A-record TTL directly from every authority, not a recursive cache or the zone's minimum TTL. The block below refuses absent, multiple, aliased, wrong-address or non-authoritative answers and disagreement between authorities before changing the retained record. Existing provider/ownership fields are preserved.
+Verify the A address and TTL directly at every authority before retaining the source assignment. The block rejects absent, multiple, aliased, wrong-address or non-authoritative answers and disagreement between authorities; it preserves provider and ownership fields.
 
 ```bash
 dig "$KC_HOST" A +trace
@@ -220,7 +220,7 @@ dig @8.8.8.8 +short "$KC_HOST" A
 )
 ```
 
-Keep this verified source binding for the recovery DNS ownership check. A failed check leaves it unchanged; inspect the actual record and authorities rather than recording an intended address as an observation.
+Recovery uses this verified source binding for its DNS ownership check. On failure, inspect the record and authorities before continuing.
 
 ### Prepare the installation files
 
@@ -422,7 +422,7 @@ Retain the installation record and protected credentials independently, together
 
 Retain administrator access to the backed-up realm, including required MFA recovery material, for browser acceptance and subsequent administration. Initially this may be the bootstrap account; update the retained access when accounts or credentials change. Fresh bootstrap credentials cannot administer restored state.
 
-This is operator access, not a restore input. The controller requires neither an administrator account nor a password grant for reconstruction; do not create a runtime recovery-administrator Secret or duplicate credentials into a special recovery directory.
+Administrator access is for browser acceptance, not a controller restore input.
 
 ## Resume an existing deployment
 
@@ -480,8 +480,6 @@ Continue with the selected operation.
 
 This is same-release static configuration, not a package upgrade. [Resume the deployment](#resume-an-existing-deployment), edit only static fields, then [prepare its recorded chart](#prepare-the-recorded-chart-for-helm-operations). The chart omits runtime intent; an intentional stop and selected replica count remain owned by the CR.
 
-For a release created with SSA, follow the shared [same-version transition procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/how-to-bartlize.md#change-an-existing-ssa-release-to-client-side-updates) with `APPLICATION=keycloakapplication/keycloak` before its first client-side static upgrade.
-
 ```bash
 helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" \
   --server-side=false --reset-values -f "$VALUES" --set-string deployment="$DEPLOYMENT" --wait=legacy --timeout 10m
@@ -490,7 +488,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o y
 
 For enabled serving intent, require current-generation Ready and useful behavior. For intentional whole-application stop, require current-generation Stopped instead. Do not wait for Ready on a stopped application. Package changes use [replacement](RECOVERY.md), never in-place upgrade.
 
-Helm uses client-side updates: changed static values and removals are patched from the previous release manifest; fields absent from both manifests, including runtime intent, remain untouched. Release labels and annotations permit adoption, not a transfer of Kubernetes field-manager ownership. This command also changes an existing SSA release to client-side updates; it does not repair previously retained omissions or arbitrary direct edits. Compare the live CR with the rendered static configuration before that transition. Keep deliberate recovery edits and their explicit restoration separate; exclude concurrent configuration changes during recovery.
+Helm patches static changes and removals against its previous manifest; unchanged values do not undo direct CR edits. Restore temporary recovery edits through their explicit return path and exclude concurrent configuration changes during recovery.
 
 ### Restart Keycloak
 
@@ -621,7 +619,7 @@ Follow the [recovery and replacement runbook](RECOVERY.md) for reconstruction on
 
 Recovery preserves native Keycloak session behavior; it does not force logout or advance realm revocation cutoffs. Authentication and authorization state comes from the selected backup, so later session revocations, password changes, account disablements and permission changes may be lost. For security-incident recovery, reconcile affected identities and access before opening service. Private startup, verified reconstruction and source retirement remain required.
 
-On a shared cluster, every remaining controller must support the installed CRD. A pre-v1alpha2 CRD requires a **new target cluster** for this replacement path: no conversion, adoption or old management-state migration is supplied. A namespace does not isolate the cluster-wide schema.
+On a shared cluster, every remaining controller must support the installed CRD; otherwise use a new target cluster.
 
 ## Troubleshooting and operations
 
