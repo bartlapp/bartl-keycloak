@@ -53,14 +53,6 @@ For secondary recovery, use that repository's URL, credentials, encryption key a
 
 Choose exactly one source branch below, then continue at **Choose the target**.
 
-At the actual beginning of a new recovery, record its start time once:
-
-```bash
-export RECOVERY_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-```
-
-For an already started operation, reuse its recorded actual start instead; never substitute the current time to fill a missing historical measurement. Duration timestamps (`startedAt` and target `observedAt`) use explicit whole-second UTC, `YYYY-MM-DDTHH:MM:SSZ`, as produced above. Fractional seconds and timezone offsets are rejected, not silently rounded. The elapsed interval measures this recovery procedure from initiation to restricted acceptance or verified ordinary service; it is not an outage measurement. Interrupted operations with a retained handoff use [the readback below](#interrupted-cutover-and-a-returning-source), not a newly selected target.
-
 **Reachable source.** Enter its actual deployment directory; for the ordinary example:
 
 ```bash
@@ -104,23 +96,21 @@ SOURCE_CONTEXT=$KUBE_CONTEXT
 SOURCE_KUBECONFIG=$KUBECONFIG
 SOURCE_NAMESPACE=$NS
 SOURCE_API=$(kubectl --context "$KUBE_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
-kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o json > "$SOURCE_DIR/source-application.json"
-SOURCE_CR_UID=$(jq -er '.metadata.uid' "$SOURCE_DIR/source-application.json")
+SOURCE_CR_UID=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o jsonpath='{.metadata.uid}')
 SOURCE_SERVICE_CONFIGURATION=$(SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -o=json \
   '.services[strenv(SOURCE_INSTANCE)]' "$VALUES")
 SOURCE_STATIC_RETURN=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o json |
   jq -c '{spec:{ingress:.spec.ingress,backup:.spec.backup}}')
 ```
 
-**Lost or already retired source.** Skip the reachable-source commands. Select the independently retained installation root and source deployment key without contacting it. Set `SOURCE_DIR` to the recovered database/repository inputs and backup receipt; it need not contain a usable source context. For the ordinary example:
+**Lost or already retired source.** Skip the reachable-source commands. Select the independently retained installation root and source deployment key without contacting it. Set `SOURCE_DIR` to the recovered database/repository inputs; it need not contain a usable source context or a backup receipt. For the ordinary example:
 
 ```bash
 export WORK_DIR="${WORK_DIR_ROOT:-$HOME/bartl}/acme/acme-installation"
 export VALUES="$WORK_DIR/installation.yaml"
 SOURCE_DEPLOYMENT=keycloak
 SOURCE_DIR="$WORK_DIR/clusters/cluster-1/applications/keycloak"
-SOURCE_INSTANCE=$(jq -er '.instance' "$SOURCE_DIR/backup-result.json")
-test "$(jq -er '.installation' "$SOURCE_DIR/backup-result.json")" = "$(yq -er '.installation' "$VALUES")"
+SOURCE_INSTANCE=$(SOURCE_DEPLOYMENT="$SOURCE_DEPLOYMENT" yq -er '.deployments[strenv(SOURCE_DEPLOYMENT)].instance' "$VALUES")
 SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -e '.services[strenv(SOURCE_INSTANCE)] != null' "$VALUES" >/dev/null
 ```
 
@@ -273,82 +263,35 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" wait --for=delete pod/keycloak-db-0 -
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,jobs,ingresses
 ```
 
-Keep the original API/package unchanged and record those release-specific observations.
-
-Require no source component or native worker still running. Keep source PVCs intact and all restart automation disabled. Record confirmed retirement only after these checks; a stop request or an earlier backup receipt is not confirmation. The inventory's [typed handoff model](https://github.com/bartlapp/bartl-app/blob/main/docs/how-to-bartlize.md#one-installation-record) retains public native identities and the intended target key, not another runtime controller. The stopped processes and excluded restart paths enforce retirement.
-
-The following producer reads the already captured public metadata, without contacting the source. If resuming with independently retained files, set `SOURCE_APPLICATION`, `SOURCE_PVCS` and `SOURCE_RECEIPT` to those files first. The PVC's bound PV name is its retained volume identity; a PV object UID may be retained when available but is not required.
-
-```bash
-# Retain source handoff (after confirmed retirement).
-: "${RECOVERY_STARTED_AT:?Use the actual recorded recovery start}"
-SOURCE_APPLICATION=${SOURCE_APPLICATION:-"$SOURCE_DIR/source-application.json"}
-SOURCE_PVCS=${SOURCE_PVCS:-"$SOURCE_DIR/source-pvc.json"}
-SOURCE_RECEIPT=${SOURCE_RECEIPT:-"$SOURCE_DIR/backup-result.json"}
-SOURCE_CLUSTER=$(SOURCE_DEPLOYMENT="$SOURCE_DEPLOYMENT" yq -er '.deployments[strenv(SOURCE_DEPLOYMENT)].cluster' "$VALUES")
-RECORDED_SOURCE_CONTEXT=$(SOURCE_CLUSTER="$SOURCE_CLUSTER" yq -er '.clusters[strenv(SOURCE_CLUSTER)].kubeconfig.context' "$VALUES")
-RECORDED_SOURCE_API=$(SOURCE_CLUSTER="$SOURCE_CLUSTER" yq -er '.clusters[strenv(SOURCE_CLUSTER)].observed.api.endpoint' "$VALUES")
-test "${SOURCE_CONTEXT:-$RECORDED_SOURCE_CONTEXT}" = "$RECORDED_SOURCE_CONTEXT"
-test "${SOURCE_API:-$RECORDED_SOURCE_API}" = "$RECORDED_SOURCE_API"
-test "$(jq -er '.instance' "$SOURCE_RECEIPT")" = "$SOURCE_INSTANCE"
-test "$(jq -er '.installation' "$SOURCE_RECEIPT")" = "$(yq -er '.installation' "$VALUES")"
-test "$(jq -er '.applicationUID' "$SOURCE_RECEIPT")" = "$(jq -er '.metadata.uid' "$SOURCE_APPLICATION")"
-SOURCE_OBSERVATION=$(jq -cn \
-  --slurpfile application "$SOURCE_APPLICATION" --slurpfile pvcs "$SOURCE_PVCS" '
-  {application:($application[0] | {apiVersion,kind,name:.metadata.name,uid:.metadata.uid}),
-   volumes:[$pvcs[0].items[] | {claim:.metadata.name,claimUID:.metadata.uid,volume:.spec.volumeName}]}')
-EXPECTED_SNAPSHOT=$(jq -er '.snapshotID | select(test("^[a-f0-9]{64}$"))' "$SOURCE_RECEIPT")
-export RETIRED_AT="${RETIRED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
-SOURCE_DEPLOYMENT="$SOURCE_DEPLOYMENT" SOURCE_INSTANCE="$SOURCE_INSTANCE" \
-SOURCE_OBSERVATION="$SOURCE_OBSERVATION" EXPECTED_SNAPSHOT="$EXPECTED_SNAPSHOT" yq -i '
-  .deployments[strenv(SOURCE_DEPLOYMENT)].observed = env(SOURCE_OBSERVATION) |
-  .operations.recovery.points[strenv(SOURCE_INSTANCE)].final = {
-    "deployment":strenv(SOURCE_DEPLOYMENT),"snapshot":strenv(EXPECTED_SNAPSHOT)} |
-  .operations.recovery.handoffs[strenv(SOURCE_INSTANCE)] = {
-    "source":strenv(SOURCE_DEPLOYMENT),"point":"final","intendedTarget":strenv(TARGET_DEPLOYMENT),
-    "retirementMethod":"ordinary-stop","retiredAt":strenv(RETIRED_AT),"startedAt":strenv(RECOVERY_STARTED_AT)}
-' "$VALUES"
-```
-
-Retain this inventory and its protected companion independently before discarding the working files. Do not copy entire CRs, Secret data or credential-bearing kubeconfigs into plain inventory. This extraction retains only public identities.
+Keep the original API/package unchanged. Require no source component or native worker still running. Keep source PVCs intact and all restart automation disabled. A stop request or an earlier backup receipt is not confirmation of retirement; inspect actual stopped processes and excluded restart paths.
 
 #### 3. Prepare independent target access, storage and credentials
 
-For source-loss recovery, retain the point and intended target using this branch. Registration at selection time records the approved placement, not a running or active application. Unresolved isolation does not block independent reconstruction or restricted acceptance; it still blocks production activation. If isolation is already confirmed, export `SOURCE_ISOLATED_AT` as its actual UTC confirmation time; otherwise leave it unset. Neither unreachability nor a receipt establishes isolation. Preserve any known source observations; missing observations do not require contacting or starting the source.
-
-```bash
-# Lost-source handoff only; skip for the reachable-source path.
-: "${RECOVERY_STARTED_AT:?Use the actual recorded recovery start}"
-EXPECTED_SNAPSHOT=$(jq -er '.snapshotID' "$SOURCE_DIR/backup-result.json")
-SOURCE_INSTANCE="$SOURCE_INSTANCE" EXPECTED_SNAPSHOT="$EXPECTED_SNAPSHOT" yq -i '
-  .operations.recovery.points[strenv(SOURCE_INSTANCE)].final = {
-    "deployment":strenv(SOURCE_DEPLOYMENT),"snapshot":strenv(EXPECTED_SNAPSHOT)} |
-  .operations.recovery.handoffs[strenv(SOURCE_INSTANCE)] = {
-    "source":strenv(SOURCE_DEPLOYMENT),"point":"final","intendedTarget":strenv(TARGET_DEPLOYMENT),
-    "retirementMethod":"independent-isolation",
-    "startedAt":strenv(RECOVERY_STARTED_AT)}
-' "$VALUES"
-if [ -n "${SOURCE_ISOLATED_AT:-}" ]; then
-  SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -i \
-    '.operations.recovery.handoffs[strenv(SOURCE_INSTANCE)].retiredAt = strenv(SOURCE_ISOLATED_AT)' "$VALUES"
-fi
-```
+For source-loss recovery, use independently retained deployment, cluster, package and protected-input bindings without contacting the source. Unresolved isolation does not block independent reconstruction or restricted acceptance; it still blocks production activation. Neither unreachability nor a receipt establishes isolation.
 
 Select the full ID of the latest verified matching snapshot in the target repository. For the final primary capture:
 
 ```bash
-EXPECTED_SNAPSHOT=$(SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -er '.operations.recovery.points[strenv(SOURCE_INSTANCE)].final.snapshot' "$VALUES")
+if [ -f "$SOURCE_DIR/backup-result.json" ]; then
+  jq -e --arg instance "$SOURCE_INSTANCE" --arg installation "$(yq -er '.installation' "$VALUES")" \
+    '.instance == $instance and .installation == $installation' "$SOURCE_DIR/backup-result.json" >/dev/null
+  if [ -n "${SOURCE_CR_UID:-}" ]; then
+    test "$(jq -er '.applicationUID' "$SOURCE_DIR/backup-result.json")" = "$SOURCE_CR_UID"
+  fi
+  EXPECTED_SNAPSHOT=$(jq -er '.snapshotID | select(test("^[a-f0-9]{64}$"))' "$SOURCE_DIR/backup-result.json")
+else
+  EXPECTED_SNAPSHOT=$(SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -er '.operations.recovery.points[strenv(SOURCE_INSTANCE)].selected.snapshot' "$VALUES")
+fi
 ```
 
 For secondary recovery, select its verified destination snapshot ID as `EXPECTED_SNAPSHOT`, and update the configured repository URL and reader/writer Secret bindings in `installation.yaml` to that destination before continuing. Do not reuse a primary repository's snapshot ID or access credentials. The target connections below must describe the selected destination.
 
-After selecting a secondary point, retain that selection before reconstruction:
+Retain the selected primary or secondary snapshot as the target's reconstruction input before discarding receipts. This point binds to the registered target, so source disposal does not erase it; it is not an acceptance or retirement record:
 
 ```bash
-SOURCE_INSTANCE="$SOURCE_INSTANCE" EXPECTED_SNAPSHOT="$EXPECTED_SNAPSHOT" yq -i '
+SOURCE_INSTANCE="$SOURCE_INSTANCE" TARGET_DEPLOYMENT="$TARGET_DEPLOYMENT" EXPECTED_SNAPSHOT="$EXPECTED_SNAPSHOT" yq -i '
   .operations.recovery.points[strenv(SOURCE_INSTANCE)].selected = {
-    "deployment":strenv(SOURCE_DEPLOYMENT),"snapshot":strenv(EXPECTED_SNAPSHOT)} |
-  .operations.recovery.handoffs[strenv(SOURCE_INSTANCE)].point = "selected"
+    "deployment":strenv(TARGET_DEPLOYMENT),"snapshot":strenv(EXPECTED_SNAPSHOT)}
 ' "$VALUES"
 ```
 
@@ -619,50 +562,13 @@ jq -e --arg previous "$EXPECTED_SNAPSHOT" \
 
 Check the receipt for successful readback and target application/PVC identities distinct from the source. The target is now accepted under restricted access, with ordinary access closed and scheduled backups suspended. In a composed installation, pause here until the coordinator has accepted the dependent services; keep outbound isolation and source retirement enforced.
 
-Record acceptance only after all checks above pass. Capture the target's public identities and then retain the observation using native JSON/YAML tools:
-
-```bash
-kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o json > "$INSTALL_DIR/accepted-application.json"
-kubectl --context "$KUBE_CONTEXT" -n "$NS" get pvc -o json > "$INSTALL_DIR/accepted-pvc.json"
-```
-
-```bash
-# Record accepted target (no source API access).
-TARGET_OBSERVATION=$(jq -cn \
-  --slurpfile application "$INSTALL_DIR/accepted-application.json" \
-  --slurpfile pvcs "$INSTALL_DIR/accepted-pvc.json" '
-  {application:($application[0] | {apiVersion,kind,name:.metadata.name,uid:.metadata.uid}),
-   volumes:[$pvcs[0].items[] | {claim:.metadata.name,claimUID:.metadata.uid,volume:.spec.volumeName}]}')
-STARTED_AT=$(yq -er '.operations.recovery.handoffs[strenv(INSTANCE)].startedAt' "$VALUES")
-export TARGET_OBSERVED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-RECOVERY_SECONDS=$(jq -nr --arg start "$STARTED_AT" --arg end "$TARGET_OBSERVED_AT" \
-  '($end | fromdateiso8601) - ($start | fromdateiso8601)')
-TARGET_OBSERVATION="$TARGET_OBSERVATION" RECOVERY_SECONDS="$RECOVERY_SECONDS" yq -i '
-  .deployments[strenv(DEPLOYMENT)].observed = env(TARGET_OBSERVATION) |
-  .operations.recovery.handoffs[strenv(INSTANCE)].target = {
-    "deployment":strenv(DEPLOYMENT),"state":"accepted","observedAt":strenv(TARGET_OBSERVED_AT),
-    "recoverySeconds":env(RECOVERY_SECONDS),"acceptance":{
-      "restrictedAccess":true,"outboundIsolation":true,"writeRead":true,"backupReadback":true}}
-' "$VALUES"
-```
-
-The target package version remains at the deployment's canonical `package` reference. These booleans record performed acceptance checks, not instructions to execute them. Retain the updated inventory independently before pausing or deleting receipts.
+The native results and PVC output are temporary comparison inputs, not an inventory ledger. Keep the selected snapshot input, deployment/package/cluster bindings and protected-input references independently available. Do not retain acceptance flags or elapsed-time measurements in `installation.yaml`.
 
 #### 6. Open service
 
 After standalone acceptance or the coordinator's activation decision, open ordinary access and schedules. Keep stock outbound isolation; no production egress policy is removed by this step.
 
-For source-loss recovery whose exclusion was still unresolved during restricted acceptance, independently confirm it now. Only after actual confirmation, export its UTC time as `SOURCE_ISOLATED_AT` and retain it before opening ordinary access:
-
-```bash
-# Record independently confirmed isolation, not a request or inference.
-if [ "$(yq -r '.operations.recovery.handoffs[strenv(INSTANCE)].retirementMethod' "$VALUES")" = independent-isolation ] &&
-   [ "$(yq -r '.operations.recovery.handoffs[strenv(INSTANCE)].retiredAt // ""' "$VALUES")" = "" ]; then
-  : "${SOURCE_ISOLATED_AT:?Activation requires independently confirmed source isolation}"
-  yq -i '.operations.recovery.handoffs[strenv(INSTANCE)].retiredAt = strenv(SOURCE_ISOLATED_AT)' "$VALUES"
-fi
-yq -e '.operations.recovery.handoffs[strenv(INSTANCE)].retiredAt != null' "$VALUES" >/dev/null
-```
+Before opening ordinary access, confirm that source exclusion is still effective through the approved infrastructure/dependency controls and, where reachable, its native stopped state. If exclusion or service authority is unknown, stop here; no local flag, DNS answer or target status substitutes for that confirmation.
 
 ```bash
 yq -i '
@@ -674,30 +580,13 @@ helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" \
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait keycloakapplication/keycloak --for=condition=Ready --timeout=10m
 ```
 
-Verify current-generation Ready and normal client access. Only then change the accepted observation to active, retaining its selected point, acceptance results and native identities:
-
-```bash
-# Record confirmed activation.
-yq -e '.operations.recovery.handoffs[strenv(INSTANCE)].target.deployment == strenv(DEPLOYMENT)' "$VALUES" >/dev/null
-STARTED_AT=$(yq -er '.operations.recovery.handoffs[strenv(INSTANCE)].startedAt' "$VALUES")
-export TARGET_OBSERVED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-RECOVERY_SECONDS=$(jq -nr --arg start "$STARTED_AT" --arg end "$TARGET_OBSERVED_AT" \
-  '($end | fromdateiso8601) - ($start | fromdateiso8601)')
-RECOVERY_SECONDS="$RECOVERY_SECONDS" yq -i '
-  .operations.recovery.handoffs[strenv(INSTANCE)].target.state = "active" |
-  .operations.recovery.handoffs[strenv(INSTANCE)].target.observedAt = strenv(TARGET_OBSERVED_AT) |
-  .operations.recovery.handoffs[strenv(INSTANCE)].target.recoverySeconds = env(RECOVERY_SECONDS)
-  | .operations.recovery.handoffs[strenv(INSTANCE)].target.acceptance.ordinaryAccess = true
-' "$VALUES"
-```
-
-Retain the inventory and protected target inputs independently. JSON/API output files are disposable working files, not a permanent execution diary. Keep the source stopped until retention or destruction is authorized. A recorded observation is not proof of present authority; resumption still inspects live target state and independent source exclusion.
+Verify current-generation Ready, normal client access and the restored schedule. Retain the canonical target bindings, selected snapshot input and protected target inputs independently. JSON/API output files are disposable comparison inputs. Keep the source stopped until retention or destruction is authorized.
 
 #### Interrupted cutover and a returning source
 
 These are operator observations and actions for an actual interrupted cutover or returning source, not additional package qualification cases. They do not replace the operator's infrastructure/dependency isolation measures or make the target responsible for proving predecessor exclusion.
 
-After any lost acknowledgement, do not infer which generation is active from DNS or a local receipt. Re-enter each reachable deployment's approved selector and inspect the live CR UID, `spec.running`, replica intent, ingress, component Pods and native Jobs; compare its recorded API and PVC/PV identities. Inspect authoritative DNS and actual allowed/denied HTTPS paths. Keep the old source stopped and its controller at zero. Enter `TARGET_DIR` and wait for its selector to load at the next prompt.
+After any lost acknowledgement, do not infer which generation is active from DNS or a local receipt. Re-enter each reachable deployment's approved selector and inspect the live CR UID, `spec.running`, replica intent, ingress, component Pods, native Jobs and PVC/PV bindings. Inspect authoritative DNS and actual allowed/denied HTTPS paths. Keep the old source stopped and its controller at zero.
 
 If the shell was lost, select the already recorded target deployment, not a new placement. Derive its directory from the retained installation record:
 
@@ -705,45 +594,21 @@ If the shell was lost, select the already recorded target deployment, not a new 
 set -euo pipefail
 export WORK_DIR="${WORK_DIR_ROOT:-$HOME/bartl}/acme/acme-installation"
 export VALUES="$WORK_DIR/installation.yaml"
-export TARGET_INSTANCE=keycloak
-# Read retained handoff (no source API or receipt files).
-HANDOFF=$(yq -o=json -I=0 '.operations.recovery.handoffs[strenv(TARGET_INSTANCE)]' "$VALUES")
-export TARGET_DEPLOYMENT=$(jq -er '.intendedTarget' <<<"$HANDOFF")
-SOURCE_DEPLOYMENT=$(jq -er '.source' <<<"$HANDOFF")
-SOURCE_BINDING=$(yq -o=json "$VALUES" | jq -ce --arg id "$SOURCE_DEPLOYMENT" --argjson handoff "$HANDOFF" '
-  if $handoff.disposedSource then $handoff.disposedSource
-  else .deployments[$id] as $source | .clusters[$source.cluster] as $cluster |
-    {cluster:$source.cluster,namespace:$source.namespace,package:$source.package,
-     context:$cluster.kubeconfig.context,api:$cluster.observed.api.endpoint,observed:$source.observed}
-  end')
-SOURCE_CLUSTER=$(jq -er '.cluster' <<<"$SOURCE_BINDING")
-SOURCE_NAMESPACE=$(jq -er '.namespace' <<<"$SOURCE_BINDING")
-SOURCE_CONTEXT=$(jq -r '.context // ""' <<<"$SOURCE_BINDING")
-SOURCE_API=$(jq -r '.api // ""' <<<"$SOURCE_BINDING")
-SOURCE_CR_UID=$(jq -r '.observed.application.uid // ""' <<<"$SOURCE_BINDING")
-RECOVERY_STARTED_AT=$(jq -er '.startedAt' <<<"$HANDOFF")
-POINT=$(jq -er '.point' <<<"$HANDOFF")
-EXPECTED_SNAPSHOT=$(POINT="$POINT" yq -er '.operations.recovery.points[strenv(TARGET_INSTANCE)][strenv(POINT)].snapshot' "$VALUES")
-jq '.observed.volumes' <<<"$SOURCE_BINDING"
-printf 'Retained handoff: %s\n' "$HANDOFF"
-TARGET_REGISTERED=$(yq -r '.deployments[strenv(TARGET_DEPLOYMENT)] != null' "$VALUES")
-if [ "$TARGET_REGISTERED" = true ]; then
-  TARGET_CR_UID=$(yq -r '.deployments[strenv(TARGET_DEPLOYMENT)].observed.application.uid // ""' "$VALUES")
-  TARGET_CLUSTER=$(yq -er '.deployments[strenv(TARGET_DEPLOYMENT)].cluster' "$VALUES")
-  TARGET_PACKAGE=$(yq -er '.deployments[strenv(TARGET_DEPLOYMENT)].package' "$VALUES")
-  TARGET_PACKAGE_VERSION=$(TARGET_PACKAGE="$TARGET_PACKAGE" yq -er '.packages[strenv(TARGET_PACKAGE)].version' "$VALUES")
-  yq '.deployments[strenv(TARGET_DEPLOYMENT)].observed.volumes' "$VALUES"
-  TARGET_DIR="$WORK_DIR/clusters/$TARGET_CLUSTER/applications/$TARGET_INSTANCE"
-  if [ "$TARGET_DEPLOYMENT" != "$TARGET_INSTANCE" ]; then
-    TARGET_DIR="$TARGET_DIR/deployments/$TARGET_DEPLOYMENT"
-  fi
-  cd "$TARGET_DIR"
-else
-  printf 'No registered target: %s is only an intended key; do not run target commands.\n' "$TARGET_DEPLOYMENT"
+export TARGET_DEPLOYMENT=keycloak-recovery
+export TARGET_INSTANCE=$(yq -er '.deployments[strenv(TARGET_DEPLOYMENT)].instance' "$VALUES")
+TARGET_CLUSTER=$(yq -er '.deployments[strenv(TARGET_DEPLOYMENT)].cluster' "$VALUES")
+EXPECTED_SNAPSHOT=$(yq -er '.operations.recovery.points[strenv(TARGET_INSTANCE)].selected.snapshot' "$VALUES")
+test "$(yq -er '.operations.recovery.points[strenv(TARGET_INSTANCE)].selected.deployment' "$VALUES")" = "$TARGET_DEPLOYMENT"
+TARGET_PACKAGE=$(yq -er '.deployments[strenv(TARGET_DEPLOYMENT)].package' "$VALUES")
+TARGET_PACKAGE_VERSION=$(TARGET_PACKAGE="$TARGET_PACKAGE" yq -er '.packages[strenv(TARGET_PACKAGE)].version' "$VALUES")
+TARGET_DIR="$WORK_DIR/clusters/$TARGET_CLUSTER/applications/$TARGET_INSTANCE"
+if [ "$TARGET_DEPLOYMENT" != "$TARGET_INSTANCE" ]; then
+  TARGET_DIR="$TARGET_DIR/deployments/$TARGET_DEPLOYMENT"
 fi
+cd "$TARGET_DIR"
 ```
 
-With a registered target, wait for the next prompt before continuing. This procedure retains its approved placement at selection time, before runtime creation or acceptance; read it back rather than selecting it again. The model also permits an unregistered prospective key, but that alone supplies no placement or activation acknowledgement: do not run target commands until an approved placement is recorded. This readback requires neither the source API nor disposable receipts. Recover source access only if a returning source is reachable, through its approved cluster selector and existing protected-input binding as described below. An encrypted ExecCredential JSON is authentication input, not a kubeconfig. Missing source observations on the source-loss branch are not permission to guess identities or start the source; a disposed historical binding does not imply usable live access.
+Wait for the next prompt before continuing. Select the existing approved target key, never a new placement. Read its package, resource and Secret bindings from the canonical installation record and inspect the actual native API. Source API access and old receipt files are not prerequisites for target inspection. If the selected point or authority cannot be established from retained inputs and native state, keep both generations isolated and resolve it before mutation.
 
 From the selected target, inspect the native release and live authority before any new state-changing command:
 
@@ -755,8 +620,9 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o y
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get deployments,statefulsets,pods,jobs,ingresses -o wide
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pvc -o json |
   jq '.items[] | {name:.metadata.name,uid:.metadata.uid,volume:.spec.volumeName}'
-if [ -n "$TARGET_CR_UID" ]; then
-  test "$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o jsonpath='{.metadata.uid}')" = "$TARGET_CR_UID"
+if [ -f "$INSTALL_DIR/recovery-result.json" ]; then
+  test "$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o jsonpath='{.metadata.uid}')" = \
+    "$(jq -er '.metadata.uid' "$INSTALL_DIR/recovery-result.json")"
 fi
 ```
 
@@ -771,20 +637,27 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" wait --for=delete ingress/keycloak --
 
 Resolve actual state with the responsible operator before reopening either generation. No DNS reversal, automatic fallback or restore replay resolves ambiguous writes.
 
-When inspection establishes the recorded target UID and independent volume, current-generation Ready, the selected reconstruction point and enforced source retirement, that target remains authoritative. If its route is still restricted, resume [Open service](#6-open-service) with the same recorded package. If ordinary access is already enabled, verify actual ordinary HTTPS/application use and its backup schedule instead of replaying reconstruction or reverting to the source. A `pending-*`/failed Helm release is not a committed activation acknowledgement: keep its route withdrawn, retain the native release/CR/Job diagnostics and use the independent-target retry procedure when safe completion cannot be established. Do not edit Helm release Secrets or clear native execution markers.
+When native inspection establishes the target's logical identity, storage ownership and independent volume, current-generation Ready, the selected reconstruction point and enforced source retirement, that target remains authoritative. If the reconstruction point or authority cannot be established, stop and resolve it. If its route is still restricted, resume [Open service](#6-open-service) with the same recorded package. If ordinary access is already enabled, verify actual ordinary HTTPS/application use and its backup schedule instead of replaying reconstruction or reverting to the source. A `pending-*`/failed Helm release is not a committed activation acknowledgement: keep its route withdrawn, retain the native release/CR/Job diagnostics and use the independent-target retry procedure when safe completion cannot be established. Do not edit Helm release Secrets or clear native execution markers.
 
-Only for a still-registered, reachable returning source, activate or recover its approved cluster access through [Use supplied cluster access](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#use-supplied-cluster-access) and [Retrieve protected inputs](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#retrieve-protected-inputs), using its retained access mode. Then resolve the real kubeconfig from that activated source cluster scope, not from the retrieved authentication payload:
+Only for a still-registered, reachable returning source, select its existing deployment key as `SOURCE_DEPLOYMENT` (for example `export SOURCE_DEPLOYMENT=keycloak`). Activate or recover its approved cluster access through [Use supplied cluster access](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#use-supplied-cluster-access) and [Retrieve protected inputs](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#retrieve-protected-inputs), using its retained access mode. Then resolve the real kubeconfig from that activated source cluster scope, not from the retrieved authentication payload:
 
 ```bash
-# Resolve approved source access; historical disposal is not live access.
-jq -e 'has("disposedSource") | not' <<<"$HANDOFF" >/dev/null
-test -n "$SOURCE_CONTEXT"
+# Resolve only the registered source's approved bindings, then inspect its API.
+SOURCE_CLUSTER=$(yq -er '.deployments[strenv(SOURCE_DEPLOYMENT)].cluster' "$VALUES")
+SOURCE_INSTANCE=$(yq -er '.deployments[strenv(SOURCE_DEPLOYMENT)].instance' "$VALUES")
+SOURCE_NAMESPACE=$(yq -er '.deployments[strenv(SOURCE_DEPLOYMENT)].namespace' "$VALUES")
+SOURCE_CONTEXT=$(SOURCE_CLUSTER="$SOURCE_CLUSTER" yq -er '.clusters[strenv(SOURCE_CLUSTER)].kubeconfig.context' "$VALUES")
+SOURCE_API=$(SOURCE_CLUSTER="$SOURCE_CLUSTER" yq -er '.clusters[strenv(SOURCE_CLUSTER)].observed.api.endpoint' "$VALUES")
 SOURCE_KUBECONFIG=$(direnv exec "$WORK_DIR/clusters/$SOURCE_CLUSTER" \
   bash -c 'printf "%s\n" "${KUBECONFIG:?Cluster access must be activated}"')
 test -n "$SOURCE_KUBECONFIG"
+SOURCE_CR_UID=$(kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$SOURCE_CONTEXT" -n "$SOURCE_NAMESPACE" \
+  get keycloakapplication/keycloak -o json | jq -er \
+  --arg instance "$SOURCE_INSTANCE" --arg installation "$(yq -er '.installation' "$VALUES")" \
+  'select(.spec.identity == {instance:$instance,installation:$installation}) | .metadata.uid')
 ```
 
-Keep the recorded `SOURCE_CONTEXT` explicit in every source command. Public-profile access continues to use its encrypted ExecCredential through the existing exec binding; supplied-kubeconfig access keeps its existing kubeconfig mode. Neither path recreates a plaintext bootstrap kubeconfig. A removed source's historical context/API support comparison only, not access reconstruction or recreation.
+Keep `SOURCE_CONTEXT` explicit in every source command and verify the API endpoint below before mutation. Public-profile access uses its encrypted ExecCredential through the existing exec binding; supplied-kubeconfig access keeps its existing mode. Neither path recreates a plaintext bootstrap kubeconfig. If the source binding is absent or native identity is ambiguous, stop and resolve approved access and authority rather than reconstructing them from DNS.
 
 A reachable returning v1alpha2 source is re-retired through its recorded context, without starting its controller or database first:
 
