@@ -177,13 +177,50 @@ for resolver in ns1.desec.io ns2.desec.org; do
 done
 ```
 
-Check both authoritative `aa` answers for the selected address, then check public resolution:
+For every DNS provider, verify and retain the authorized source assignment after record creation or reuse. Read the actual A-record TTL directly from every authority, not a recursive cache or the zone's minimum TTL. The block below refuses absent, multiple, aliased, wrong-address or non-authoritative answers and disagreement between authorities before changing the retained record. Existing provider/ownership fields are preserved.
 
 ```bash
 dig "$KC_HOST" A +trace
 dig @1.1.1.1 +short "$KC_HOST" A
 dig @8.8.8.8 +short "$KC_HOST" A
 ```
+
+```bash
+(
+  set -euo pipefail
+  export KC_HOST INGRESS_IPV4
+  DNS_ZONE=${DNS_ZONE:-$(yq -er '.providers[.dns.provider].scope.zone // .dns.root' "$VALUES")}
+  AUTHORITIES=$(dig +short "$DNS_ZONE" NS)
+  test -n "$AUTHORITIES"
+  DNS_TTL=
+  for authority in $AUTHORITIES; do
+    answer=$(dig @"$authority" "$KC_HOST" A +norecurse +noall +comments +answer)
+    observed=$(printf '%s\n' "$answer" | awk -v host="$KC_HOST" -v ip="$INGRESS_IPV4" '
+      BEGIN { sub(/\.$/, "", host); host = tolower(host) "." }
+      /^;; ->>HEADER<<-/ { if ($0 ~ /status: NOERROR,/) success = 1 }
+      /^;; flags:/ { if ($0 ~ /[ ;]aa[ ;]/) authoritative = 1 }
+      /^;/ || NF == 0 { next }
+      {
+        count++
+        if (NF != 5 || tolower($1) != host || $3 != "IN" || $4 != "A" ||
+            $5 != ip || $2 !~ /^[0-9]+$/ || $2 < 1) invalid = 1
+        ttl = $2
+      }
+      END {
+        if (!success || !authoritative || count != 1 || invalid) exit 1
+        print ttl
+      }')
+    if [ -z "$DNS_TTL" ]; then DNS_TTL=$observed
+    else test "$DNS_TTL" = "$observed"; fi
+  done
+  export DNS_TTL
+  yq -i '.operations.dns[strenv(KC_HOST)].type = "A" |
+    .operations.dns[strenv(KC_HOST)].address = strenv(INGRESS_IPV4) |
+    .operations.dns[strenv(KC_HOST)].ttl = env(DNS_TTL)' "$VALUES"
+)
+```
+
+Keep this verified source binding for the recovery DNS ownership check. A failed check leaves it unchanged; inspect the actual record and authorities rather than recording an intended address as an observation.
 
 ### Prepare the installation files
 
