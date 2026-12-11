@@ -2,7 +2,7 @@
 // Offline chart behavior: no cluster, registry, credentials or company tooling.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {cpSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -168,6 +168,139 @@ check('matching endpoint binding supplies repository and scoped secrets', () => 
   const {spec} = application(v);
   assert.equal(spec.backup.repository, v.resolved.backup.bindings.keycloak.repository);
   assert.equal(spec.backup.readerSecret, 'override-reader'); assert.equal(spec.backup.writerSecret, 'bound-writer');
+});
+check('documented composed selection resolves retained placement without a direct URL', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const section = readme.split('##### Select a composed Restic repository')[1]?.split('##### Supply repository credentials')[0];
+  assert(section, 'normal backup inputs must offer an executable composed branch');
+  const blocks = [...section.matchAll(/```bash\n([\s\S]*?)\n```/g)].map(match => match[1]);
+  assert.equal(blocks.length, 2, 'select provider, prepare it, then consume its declarations');
+  const script = blocks.join('\n');
+  const refresh = section.indexOf('#prepare-chart-backed-operations');
+  assert(refresh > section.indexOf('RESTIC_CONNECTIONS='));
+  assert(refresh < section.indexOf('BACKUP_REPOSITORY=$(yq'));
+  const recovery = readFileSync(new URL('../RECOVERY.md', import.meta.url), 'utf8');
+  const targetCheck = recovery.match(/^test "\$INSTANCE" = "\$SOURCE_INSTANCE"$/m)?.[0];
+  assert(targetCheck, 'secondary selection must validate the normal target instance');
+  const targetActivation = recovery.indexOf('Wait for the next shell prompt: direnv selects target');
+  const targetSelection = recovery.indexOf('For secondary recovery, now update');
+  const targetRender = recovery.indexOf('helm template', targetActivation);
+  assert(targetSelection > targetActivation && targetSelection < targetRender);
+  assert.doesNotMatch(recovery, /bash --noprofile --norc/);
+  const directory = mkdtempSync(join(tmpdir(), 'keycloak-composed-inputs-'));
+  try {
+    for (const [placement, provider, repositoryName] of [
+      ['restic', 'restic', 'keycloak'], ['restic', 'archive', 'keycloak'],
+      ['backup-west', 'archive', 'identity-history'],
+    ]) {
+      const v = base();
+      v.services.keycloak.backup = {schedule: '*/5 * * * *', timeZone: 'Europe/Berlin'};
+      v.resolved = {backup: {bindings: {keycloak: {enabled: true, endpoint: 'previous',
+        repository: 'rest:https://previous.example/keycloak/', readerSecret: 'retained-reader', writerSecret: 'retained-writer'}}}};
+      v.deployments = {[placement]: {instance: provider, cluster: 'provider-cluster'},
+        'keycloak-green': {instance: 'keycloak', cluster: 'target-cluster'}};
+      const providerDir = join(directory, 'clusters/provider-cluster/applications', provider,
+        ...(provider === placement ? [] : ['deployments', placement]));
+      mkdirSync(providerDir, {recursive: true});
+      const repository = 'rest:https://backup.example/declared-keycloak/';
+      writeFileSync(join(providerDir, 'restic-connections.yaml'), JSON.stringify({
+        backup: {providers: {[provider]: {repositories: {[repositoryName]: {repository}}}}},
+      }));
+      const values = join(directory, 'installation.yaml');
+      writeFileSync(values, JSON.stringify(v));
+      const result = spawnSync('bash', ['-euc', script], {
+        encoding: 'utf8', env: {...process.env, WORK_DIR: directory, VALUES: values, INSTANCE: 'keycloak',
+          RESTIC_DEPLOYMENT: placement, REPOSITORY_NAME: repositoryName},
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const parsed = spawnSync(yq, ['-o=json', '.', values], {encoding: 'utf8'});
+      assert.equal(parsed.status, 0, parsed.stderr);
+      const selected = JSON.parse(parsed.stdout);
+      assert.equal(selected.services.keycloak.backup.repository, undefined);
+      assert.equal(selected.services.keycloak.backup.endpoint, provider);
+      assert.equal(selected.services.keycloak.backup.schedule, '*/5 * * * *');
+      assert.equal(application(selected).spec.backup.repository, repository);
+      assert.equal(selected.resolved.backup.bindings.keycloak.enabled, true);
+      assert.equal(application(selected).spec.backup.readerSecret, 'retained-reader');
+      assert.equal(application(selected).spec.backup.writerSecret, 'retained-writer');
+      for (const callerInstance of [undefined, 'unrelated']) {
+        writeFileSync(values, JSON.stringify(v));
+        const env = {...process.env, WORK_DIR: directory, VALUES: values, SOURCE_INSTANCE: 'keycloak',
+          RESTIC_DEPLOYMENT: placement, REPOSITORY_NAME: repositoryName};
+        if (callerInstance === undefined) delete env.INSTANCE;
+        else env.INSTANCE = callerInstance;
+        // Model the ordinary target selector after cd/wait, not a recovery-specific alias.
+        const target = v.deployments['keycloak-green'];
+        const recoveryResult = spawnSync('bash', ['-euc', `
+export INSTANCE="$TARGET_INSTANCE"
+${targetCheck}
+${script}
+printf 'TARGET:%s' "$INSTANCE"
+`], {encoding: 'utf8', env: {...env, TARGET_INSTANCE: target.instance}});
+        assert.equal(recoveryResult.status, 0, recoveryResult.stderr);
+        assert(recoveryResult.stdout.endsWith('TARGET:keycloak'), 'normal target activation must replace absent/stale caller context');
+        const recovered = spawnSync(yq, ['-o=json', '.', values], {encoding: 'utf8'});
+        assert.equal(recovered.status, 0, recovered.stderr);
+        const updated = JSON.parse(recovered.stdout);
+        assert.equal(updated.services.keycloak.backup.endpoint, provider);
+        assert.equal(updated.resolved.backup.bindings.keycloak.repository, repository);
+        assert.equal(updated.services[''], undefined);
+        assert.equal(updated.services.unrelated, undefined);
+      }
+    }
+  } finally { rmSync(directory, {recursive: true, force: true}); }
+});
+check('permanent cleanup captures installed bindings before uninstall without local declarations', () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const capture = readme.match(/```bash\n(REMOVAL_APPLICATION=[\s\S]*?)\n```/)?.[1];
+  const uninstall = readme.split('### Uninstall the deployment')[1]?.match(/```bash\n([\s\S]*?)\n```/)?.[1];
+  assert(capture && uninstall);
+  assert(readme.indexOf(capture) < readme.indexOf(uninstall));
+  assert.match(readme, /Retain a certificate\/Secret still used by a replacement/);
+  const directory = mkdtempSync(join(tmpdir(), 'keycloak-cleanup-inputs-'));
+  try {
+    const values = join(directory, 'installation.yaml');
+    writeFileSync(values, JSON.stringify({services: {keycloak: {hostname: 'replacement.example', ingress: {tlsSecretName: 'replacement-tls'}}}}));
+    const installedValues = base();
+    installedValues.services.keycloak = {hostname: 'retired.example', ingress: {tlsSecretName: 'retired-tls'}};
+    const installed = application(installedValues).docs.find(doc => doc.kind === 'KeycloakApplication');
+    assert.equal(installed.spec.configuration.hostname, 'https://retired.example');
+    const malformedOrigins = {
+      bare: 'retired.example', http: 'http://retired.example', path: 'https://retired.example/realm',
+      userinfo: 'https://user@retired.example', port: 'https://retired.example:443',
+      invalidDNS: 'https://bad_label.example', empty: 'https://',
+    };
+    for (const scenario of ['installed', 'missing-host', 'missing-tls', 'unavailable', ...Object.keys(malformedOrigins)]) {
+      const native = JSON.parse(JSON.stringify(installed));
+      if (scenario in malformedOrigins) native.spec.configuration.hostname = malformedOrigins[scenario];
+      if (scenario === 'missing-host') delete native.spec.configuration.hostname;
+      if (scenario === 'missing-tls') delete native.spec.ingress.tlsSecretName;
+      const result = spawnSync('bash', ['-euc', `
+kubectl() {
+  case " $* " in
+    *" get keycloakapplication/keycloak -o json "*)
+      [ "$SCENARIO" != unavailable ] || return 42
+      printf '%s' "$NATIVE";;
+    *" delete "*) printf 'DESTRUCTIVE\\n' >&2;;
+  esac
+}
+helm() { printf 'DESTRUCTIVE\\n' >&2; }
+${capture}
+printf 'CAPTURE:%s|%s|%s\\n' "$DNS_HOST" "$TLS_HOST" "$TLS_SECRET"
+${uninstall}
+`], {encoding: 'utf8', env: {...process.env, KUBE_CONTEXT: 'retired-context', NS: 'retired-namespace',
+        RELEASE: 'keycloak', INSTANCE: 'keycloak', INSTALL_DIR: directory, VALUES: values,
+        NATIVE: JSON.stringify(native), SCENARIO: scenario, DNS_HOST: 'replacement.example', TLS_SECRET: 'replacement-tls'}});
+      if (scenario === 'installed') {
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stdout, /CAPTURE:retired\.example\|retired\.example\|retired-tls/);
+        assert.match(result.stderr, /DESTRUCTIVE/);
+      } else {
+        assert.notEqual(result.status, 0);
+        assert.doesNotMatch(result.stderr, /DESTRUCTIVE/);
+      }
+    }
+  } finally { rmSync(directory, {recursive: true, force: true}); }
 });
 check('explicit distinct operation bindings survive deployment and declarations', () => {
   const v = base(); v.services.keycloak.backup = {repository: 'rest:https://backup.example/acme/', readerSecret: 'retained-recovery', writerSecret: 'retained-capture'};

@@ -284,7 +284,7 @@ else
 fi
 ```
 
-For secondary recovery, select its verified destination snapshot ID as `EXPECTED_SNAPSHOT`, and update the configured repository URL and reader/writer Secret bindings in `installation.yaml` to that destination before continuing. Do not reuse a primary repository's snapshot ID or access credentials. The target connections below must describe the selected destination.
+For secondary recovery, select its verified destination snapshot ID as `EXPECTED_SNAPSHOT` now. Update the destination and explicit credential bindings only after entering the target deployment below, before rendering its connections. Do not reuse a primary repository's snapshot ID or access credentials.
 
 Retain the selected primary or secondary snapshot as the target's reconstruction input before discarding receipts. This point binds to the registered target, so source disposal does not erase it; it is not an acceptance or retirement record:
 
@@ -328,6 +328,14 @@ cd "$TARGET_DIR"
 
 Wait for the next shell prompt: direnv selects target cluster access, placement and the already acquired version-specific `CHART`.
 
+The target retains the recovering logical instance. Confirm that selection before changing its repository:
+
+```bash
+test "$INSTANCE" = "$SOURCE_INSTANCE"
+```
+
+For secondary recovery, now update the configured destination and any explicit reader/writer Secret bindings in `installation.yaml`. For a direct selection use [Select an external repository](README.md#select-an-external-repository); for composed backup use [Select a composed Restic repository](README.md#select-a-composed-restic-repository) with the selected secondary deployment/repository. Complete its ordinary provider-preparation handoff and return to this target shell before continuing. Never add a direct URL to an endpoint binding. The ordinary composed block preserves explicit credential bindings; deliberately rebind their access and supply the selected repository's scoped credentials below. The target connections must describe that destination.
+
 Check the target API endpoint before creating runtime resources:
 
 ```bash
@@ -364,7 +372,7 @@ printf postgres > "$INSTALL_DIR/credentials/database-admin/username"
 )
 ```
 
-Supply `INSTALL_DIR/repository/` with the selected repository's encryption password, transport username/password and optional CA as described in [External backup inputs](README.md#external-backup-inputs). Both backup operation bindings default to the same append-only Secret; explicit Secret names remain supported. Reuse retained source inputs only when the repository survives unchanged; secondary recovery needs its own access. Keep administrator access to the recovered realm independently available for browser acceptance; it is not copied into the target or injected into the controller.
+Supply `INSTALL_DIR/repository/` with the selected repository's encryption password, transport username/password and optional CA as described in [Supply repository credentials](README.md#supply-repository-credentials). Both backup operation bindings default to the same append-only Secret; explicit Secret names remain supported. Reuse retained source inputs only when the repository survives unchanged; secondary recovery needs its own access. Keep administrator access to the recovered realm independently available for browser acceptance; it is not copied into the target or injected into the controller.
 
 ```bash
 for pair in credentials/database:database credentials/database-admin:databaseAdmin; do

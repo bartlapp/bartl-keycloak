@@ -121,7 +121,7 @@ cd "$DEPLOYMENT_DIR"
 
 Wait for the next shell prompt: direnv loads the deployment, including `INSTALL_DIR` and the normalized chart root `CHART`.
 
-Set hostname, storage, ingress TLS Secret or backup overrides under `services.<instance>`; see the [input reference](#helm-inputs-and-connections). The default hostname is `login.<dns.root>`. Derive the hostname and credential names from the selected chart:
+After the creation block above has initialized the service entry, set hostname, storage, ingress TLS Secret or backup schedule/time-zone overrides under `services.<instance>`; see the [input reference](#helm-inputs-and-connections). Do not precreate a service entry before that block. Select a repository later at [External backup inputs](#external-backup-inputs), using either the direct or composed branch. The default hostname is `login.<dns.root>`. Derive the hostname and credential names from the selected chart:
 
 ```bash
 helm template "$RELEASE" "$CHART" --namespace "$NS" -f "$VALUES" \
@@ -249,12 +249,50 @@ Without a repository or resolved binding, backup is disabled. If none is selecte
 
 For backup, supply a per-instance initialized HTTPS Restic repository meeting the [backup boundary](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#portable-recovery-artifact-and-storage-boundary). For a fresh instance it must contain no Keycloak history matching this installation and instance. An untagged synthetic endpoint-verification point does not match. Existing matching application history belongs in recovery, with independently retained operator access.
 
-Supply the repository URL and access credentials; backup-service provisioning is separate:
+Choose one repository source below. Backup-service provisioning is separate; never combine a direct URL with a composed endpoint binding.
+
+##### Select an external repository
+
+Supply the repository URL:
 
 ```bash
 export REPOSITORY='rest:https://backup.example.net/keycloak/'
 yq -i '.services[strenv(INSTANCE)].backup.repository = strenv(REPOSITORY)' "$VALUES"
 ```
+
+##### Select a composed Restic repository
+
+Instead of the direct URL block, select an existing Restic deployment with an admitted dedicated repository. Operate the provider through the version-bound README matching its recorded package version; its [release records](https://github.com/bartlapp/bartl-restic/releases) identify the artifacts. Choose the deployment and repository once; derive the current declaration path from the retained placement, including nested replacement deployments:
+
+```bash
+export RESTIC_DEPLOYMENT="${RESTIC_DEPLOYMENT:-restic}"
+export REPOSITORY_NAME="${REPOSITORY_NAME:-keycloak}"
+RESTIC_INSTANCE=$(yq -er '.deployments[strenv(RESTIC_DEPLOYMENT)].instance' "$VALUES")
+RESTIC_CLUSTER=$(yq -er '.deployments[strenv(RESTIC_DEPLOYMENT)].cluster' "$VALUES")
+RESTIC_DIR="$WORK_DIR/clusters/$RESTIC_CLUSTER/applications/$RESTIC_INSTANCE"
+if [ "$RESTIC_DEPLOYMENT" != "$RESTIC_INSTANCE" ]; then
+  RESTIC_DIR="$RESTIC_DIR/deployments/$RESTIC_DEPLOYMENT"
+fi
+export RESTIC_INSTANCE
+RESTIC_CONNECTIONS="$RESTIC_DIR/restic-connections.yaml"
+printf 'cd %q\n' "$RESTIC_DIR"
+```
+
+Keep this consumer shell open. In a separate direnv-hooked Bash terminal, run the printed `cd` command and wait for the next prompt to load the selected Restic deployment. Follow its [Prepare chart-backed operations](https://github.com/bartlapp/bartl-restic/blob/main/README.md#prepare-chart-backed-operations) procedure in the matching version-bound README. This refreshes the declaration at `RESTIC_CONNECTIONS` without reinstalling Restic. Return to this unchanged consumer shell only after preparation succeeds:
+
+```bash
+BACKUP_REPOSITORY=$(yq -er '.backup.providers[strenv(RESTIC_INSTANCE)].repositories[strenv(REPOSITORY_NAME)].repository' "$RESTIC_CONNECTIONS")
+export BACKUP_REPOSITORY
+yq -i '.services[strenv(INSTANCE)].backup.endpoint = strenv(RESTIC_INSTANCE) |
+  .resolved.backup.bindings[strenv(INSTANCE)].endpoint = strenv(RESTIC_INSTANCE) |
+  .resolved.backup.bindings[strenv(INSTANCE)].repository = strenv(BACKUP_REPOSITORY)' "$VALUES"
+```
+
+Declarations select the destination; they do not create a repository or prove protection. Refresh the matching resolved destination when provider choices change. This preserves existing binding enablement and explicit `readerSecret`/`writerSecret` selections; when changing repositories, deliberately rebind their access and supply the matching scoped credentials.
+
+##### Supply repository credentials
+
+For Bartlized Restic, keep this consumer terminal at this checkpoint. In a separate terminal [resume the selected Restic deployment](https://github.com/bartlapp/bartl-restic/blob/main/README.md#resume-an-existing-deployment), then follow [Connect an application](https://github.com/bartlapp/bartl-restic/blob/main/README.md#connect-an-application) in its matching version-bound README. Select this consumer's `DEPLOYMENT` as `CONSUMER_DEPLOYMENT` and the selected repository as `REPOSITORY`. Return here after its scoped handoff; do not generate replacement credentials or run `restic init`. Compatible external credentials can be supplied directly.
 
 Supply one `repository/` directory under `INSTALL_DIR`, containing:
 
@@ -611,6 +649,20 @@ For TLS failures check the configured Secret and its certificate hostname, chain
 
 [Resume the deployment](#resume-an-existing-deployment) and establish the retention decision before removal. Native uninstall needs no chart acquisition or connection rendering.
 
+For permanent retirement, capture the installed placement's cleanup inputs **before** uninstall, even when no local `connections.yaml` exists. Do not render current shared service settings: they may already describe a replacement.
+
+```bash
+REMOVAL_APPLICATION=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o json)
+KC_HOST=$(printf '%s' "$REMOVAL_APPLICATION" | jq -er '.spec.configuration.hostname | strings |
+  capture("^https://(?<host>[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)$").host | select(length <= 245)')
+TLS_SECRET=$(printf '%s' "$REMOVAL_APPLICATION" | jq -er '.spec.ingress.tlsSecretName | strings | select(length > 0)')
+export TLS_HOST="$KC_HOST"
+export DNS_HOST="$KC_HOST"
+export KUBE_CONTEXT NS TLS_SECRET
+```
+
+Keep these shell inputs through finalization and [DNS and infrastructure cleanup](#dns-and-infrastructure-cleanup). If the source is already absent or unavailable, do not restart it or use replacement settings to reconstruct these bindings. Use independently retained verified hostname/TLS bindings and inspect the exact provider assignments through Base's cleanup owners instead; stop if their identity or ownership cannot be established. Unavailable source access does not authorize the live uninstall commands below.
+
 ### Stop application work
 
 Set whole-application stop intent and keep the controller available until drainage completes:
@@ -638,7 +690,7 @@ Uninstall retains `keycloak-db`, `keycloak-capture` and the shared CRD. A new CR
 
 ### Release a retired slot for reuse
 
-Retaining its data leaves the slot occupied: choose another empty slot or target cluster. Release it only after verified retirement, independent retention of required history/keys/inputs and an explicit decision to destroy that placement's remaining data. Inspect every namespace resource; do not delete a namespace containing unrelated work.
+Retaining its data leaves the slot occupied: choose another empty slot or target cluster. Release it only after verified retirement, independent retention of required history/keys/inputs and an explicit decision to destroy that placement's remaining data. Complete [DNS and certificate cleanup](#dns-and-infrastructure-cleanup) while its retained deployment context and namespace still exist, before the deletion block below. Inspect every namespace resource; do not delete a namespace containing unrelated work.
 
 For the documented `local-path`/Delete storage profile, after uninstall:
 
@@ -663,7 +715,9 @@ The next prompt clears retired deployment context. Keep its protected inputs and
 
 ### DNS and infrastructure cleanup
 
-Remove only the hostname record owned by the removed service, and only when no replacement still uses it.
+For permanent retirement, use the installed-placement inputs captured before uninstall above, or independently retained verified bindings for an already absent source. Missing inputs block cleanup; do not reconstruct them from current shared service settings or live DNS that may now point to a replacement.
+
+Before namespace deletion, follow Base's [application certificate removal](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#remove-application-certificate). Keep cert-manager, issuer, webhook and keys available until its challenge-cleanup checks pass. Retain a certificate/Secret still used by a replacement. For the selected `KC_HOST`, follow [Remove unused service DNS assignments](https://github.com/bartlapp/base-k3s/blob/main/README.md#remove-unused-service-dns-assignments); keep a name moved to a replacement, and remove only inspected exclusively owned provider values with provider and authoritative/public absence verified.
 
 Application removal leaves the cluster and its charges intact. For authorized cluster disposal, follow [Base's removal procedure](https://github.com/bartlapp/base-k3s/blob/main/README.md#remove-the-selected-cluster). Keep shared infrastructure and external backup repositories.
 
