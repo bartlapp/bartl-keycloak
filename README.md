@@ -224,7 +224,7 @@ Recovery uses this verified source binding for its DNS ownership check. On failu
 
 ### Prepare the installation files
 
-For a new instance, generate credentials below or supply them at the same paths. Do not regenerate credentials after partial creation.
+For a new instance, prepare deterministic names separately from passwords. Do not regenerate credentials after partial creation. Supplied credentials keep their actual values.
 
 ```bash
 mkdir -p "$INSTALL_DIR/credentials/database" "$INSTALL_DIR/credentials/database-admin" \
@@ -233,15 +233,67 @@ mkdir -p "$INSTALL_DIR/credentials/database" "$INSTALL_DIR/credentials/database-
   set -o noclobber
   printf keycloak > "$INSTALL_DIR/credentials/database/username"
   printf keycloak > "$INSTALL_DIR/credentials/database/database"
-  openssl rand -hex 32 | tr -d '\n' > "$INSTALL_DIR/credentials/database/password"
   printf postgres > "$INSTALL_DIR/credentials/database-admin/username"
-  openssl rand -hex 32 | tr -d '\n' > "$INSTALL_DIR/credentials/database-admin/password"
   printf admin > "$INSTALL_DIR/credentials/bootstrap/username"
-  openssl rand -hex 32 | tr -d '\n' > "$INSTALL_DIR/credentials/bootstrap/password"
 )
 ```
 
-Retain credentials independently before relying on recovery; Kubernetes Secrets are runtime copies.
+#### Retain deployment passwords
+
+The complete new-deployment password set is `database`, `database-admin` and `bootstrap`. Recovery uses only `database` and `database-admin`; the recovered realm retains its administrator and OIDC client secrets. Usernames and database names are deterministic or supplied metadata, not random secrets.
+
+For pass-backed operation, select one role at a time; repeat this block and its handoff for every required role before creating Kubernetes Secrets. Resolve its retained binding by deployment owner and working-file destination. For a new binding, choose an unused short input ID when prompted; input IDs need not contain the deployment name. The initial pass path below is a suggestion, not a resumption lookup:
+
+```bash
+set +x
+set -euo pipefail
+CREDENTIAL_ROLE=database
+case "$CREDENTIAL_ROLE" in database|database-admin|bootstrap) ;; *) exit 1 ;; esac
+INPUT_OWNER_KIND=deployment
+INPUT_OWNER_ID="$DEPLOYMENT"
+INPUT_PURPOSE="Keycloak $CREDENTIAL_ROLE password"
+INPUT_FILE="$INSTALL_DIR/credentials/$CREDENTIAL_ROLE/password"
+INPUT_IDS=$(yq -o=json '.' "$VALUES" | jq -cer \
+  --arg owner "$DEPLOYMENT" --arg file "${INPUT_FILE#"$WORK_DIR"/}" '
+  [.protectedInputs // {} | to_entries[] |
+   select(.value.owner == {kind:"deployment",id:$owner} and
+          .value.destination.file == $file) | .key] |
+  if length > 1 then error("Ambiguous protected-input binding") else . end')
+INPUT_ID=$(printf '%s' "$INPUT_IDS" | jq -r '.[0] // ""')
+if [ -z "$INPUT_ID" ]; then
+  read -r -p 'New protected-input ID (maximum 63 characters): ' INPUT_ID
+fi
+[[ "$INPUT_ID" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] && test "${#INPUT_ID}" -le 63 || exit 1
+INPUT_ENTRY=$(INPUT="$INPUT_ID" yq -r '.protectedInputs[strenv(INPUT)].credential.passEntry // ""' "$VALUES")
+if [ -z "$INPUT_ENTRY" ]; then
+  INPUT_ENTRY="deployments/$DEPLOYMENT/keycloak/$CREDENTIAL_ROLE-password"
+fi
+SECRET_FORMAT=hex
+```
+
+With these six `INPUT_*` variables already selected, follow [Retain a protected input](https://github.com/bartlapp/bartl-app/blob/main/docs/installation-access.md#retain-a-protected-input), skipping its generic selection prompts. Validate and retain the binding before generating or importing. For a genuinely new password run its [Generate a genuinely new secret](https://github.com/bartlapp/bartl-app/blob/main/docs/installation-access.md#generate-a-genuinely-new-secret) block. For an existing supplied password file, use [Import an existing protected file](https://github.com/bartlapp/bartl-app/blob/main/docs/installation-access.md#import-an-existing-protected-file) instead. If custody already exists, never regenerate: retrieve the retained value.
+
+After exact encrypted readback, [retrieve the selected protected input](https://github.com/bartlapp/bartl-app/blob/main/docs/installation-access.md#retrieve-protected-inputs) with `REQUIRED_INPUTS=("$INPUT_ID")` and `INPUT="$INPUT_ID"`. This creates or verifies `INPUT_FILE` as a runtime copy. Return here, select the next required role, and repeat. Keep every encrypted entry and binding independently available before continuing.
+
+For standalone operation without `pass`, supply independently retained passwords at the same paths, or generate genuinely new ones with native tools below. Set the roles to only `database database-admin` for recovery. Existing password files are never overwritten; retain and verify independently retrievable copies before use:
+
+```bash
+set +x
+set -euo pipefail
+umask 077
+for CREDENTIAL_ROLE in database database-admin bootstrap; do
+  FILE="$INSTALL_DIR/credentials/$CREDENTIAL_ROLE/password"
+  test ! -e "$FILE" && test ! -L "$FILE" || exit 1
+  (
+    set -o noclobber
+    openssl rand -hex 32 | tr -d '\n' > "$FILE"
+  )
+  test "$(wc -c < "$FILE")" -eq 64
+  LC_ALL=C grep -Eq '^[0-9a-f]{64}$' "$FILE"
+done
+```
+
+Kubernetes Secrets and these protected working files are runtime copies, not independent custody. On interruption, retrieve retained passwords rather than generating replacements. Keep bootstrap administrator access independently until a working replacement administrator is retained and verified. For password rotation, retain a separately bound new credential first, use the native PostgreSQL or Keycloak rotation procedure, verify access, then deliberately update runtime copies and bindings; do not overwrite or delete the acquired previous credential before the rollback and retention decision.
 
 #### External backup inputs
 
@@ -688,12 +740,16 @@ Uninstall retains `keycloak-db`, `keycloak-capture` and the shared CRD. A new CR
 
 ### Release a retired slot for reuse
 
-Retaining its data leaves the slot occupied: choose another empty slot or target cluster. Release it only after verified retirement, independent retention of required history/keys/inputs and an explicit decision to destroy that placement's remaining data. Complete [DNS and certificate cleanup](#dns-and-infrastructure-cleanup) while its retained deployment context and namespace still exist, before the deletion block below. Inspect every namespace resource; do not delete a namespace containing unrelated work.
+Retaining its data leaves the slot occupied: choose another empty slot or target cluster. Release it only after verified retirement, independent retention of required history/keys/inputs and an explicit decision to destroy that placement's remaining data and remove its installation bindings. Retain the pre-removal installation record with the encrypted custody so old input references remain recoverable. Inspect deployment-owned protected inputs and their consumers; rebind any continuing consumer before release. The block refuses to remove owned inputs with remaining consumers. It removes inventory bindings, not encrypted entries or retained history. Complete [DNS and certificate cleanup](#dns-and-infrastructure-cleanup) while its retained deployment context and namespace still exist, before the deletion block below. Inspect every namespace resource; do not delete a namespace containing unrelated work.
 
 For the documented `local-path`/Delete storage profile, after uninstall:
 
 ```bash
 {
+yq -o=json '.' "$VALUES" | jq -e --arg deployment "$DEPLOYMENT" '
+  [.protectedInputs // {} | .[] |
+   select(.owner == {kind:"deployment",id:$deployment}) |
+   select((.consumers // [] | length) > 0)] | length == 0' >/dev/null
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get all,ingress,networkpolicy,pvc,secrets
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pvc -o json > "$INSTALL_DIR/retired-pvc.json"
 kubectl --context "$KUBE_CONTEXT" delete namespace "$NS" --wait=true --timeout=10m
@@ -702,6 +758,9 @@ for pv in $(jq -r '.items[].spec.volumeName' "$INSTALL_DIR/retired-pvc.json"); d
 done
 rm "$INSTALL_DIR/.envrc"
 yq -i '
+  del(.protectedInputs[] | select(.owner.kind == "deployment" and .owner.id == strenv(DEPLOYMENT))) |
+  del(.protectedInputs[].consumers[] | select(.kind == "deployment" and .id == strenv(DEPLOYMENT))) |
+  del(.protectedInputs[].consumers | select(length == 0)) |
   del(.operations.recovery.points[][] | select(.deployment == strenv(DEPLOYMENT))) |
   del(.operations.deployments[strenv(DEPLOYMENT)], .deployments[strenv(DEPLOYMENT)])
 ' "$VALUES"
@@ -709,7 +768,7 @@ cd "$WORK_DIR/clusters/$CLUSTER_ID"
 }
 ```
 
-The next prompt clears retired deployment context. Keep its protected inputs and receipts according to retention; package entries and the logical service remain unchanged for other placements. Other storage reclaim policies require their storage owner's disposition before reuse. Creation still uses native `create` and rejects any occupied namespace or CR; this procedure never overwrites a slot merely because its color is next.
+The next prompt clears retired deployment context. Keep encrypted inputs, the pre-removal installation record and receipts according to retention; package entries and the logical service remain unchanged for other placements. Other storage reclaim policies require their storage owner's disposition before reuse. Creation still uses native `create` and rejects any occupied namespace or CR; this procedure never overwrites a slot merely because its color is next.
 
 ### DNS and infrastructure cleanup
 

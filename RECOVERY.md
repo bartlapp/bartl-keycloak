@@ -329,19 +329,16 @@ INGRESS_NAMESPACE=$(yq -er '.services[strenv(INSTANCE)].endpoints.https.controll
 
 Before any controller executes, inspect the target namespace for **all** egress policies. The package's Keycloak policy must remain the only egress grant selecting Keycloak; policies combine by union. Supplied clusters must provide enforced NetworkPolicy, CoreDNS's documented `kube-system`/`k8s-app=kube-dns` labels, and no host-network or admission mutation bypass. Otherwise stop and establish those prerequisites.
 
-Use a different source/target cluster-namespace tuple and empty target storage. Do not copy PVC annotations, application status or database-binding metadata. Keep database names and the recovered administrator; generate new database passwords:
+Use a different source/target cluster-namespace tuple and empty target storage. Do not copy PVC annotations, application status or database-binding metadata. Keep database names and the recovered administrator; prepare only the non-secret metadata here:
 
 ```bash
 mkdir -p "$INSTALL_DIR/credentials/database" "$INSTALL_DIR/credentials/database-admin"
 cp "$SOURCE_DIR/credentials/database/username" "$INSTALL_DIR/credentials/database/username"
 cp "$SOURCE_DIR/credentials/database/database" "$INSTALL_DIR/credentials/database/database"
 printf postgres > "$INSTALL_DIR/credentials/database-admin/username"
-(
-  set -o noclobber
-  openssl rand -hex 32 | tr -d '\n' > "$INSTALL_DIR/credentials/database/password"
-  openssl rand -hex 32 | tr -d '\n' > "$INSTALL_DIR/credentials/database-admin/password"
-)
 ```
+
+Before creating target runtime Secrets, follow [Retain deployment passwords](README.md#retain-deployment-passwords) for `database` and `database-admin` only, with the selected target `DEPLOYMENT` and `INSTALL_DIR`. This binds target-owned inputs before generation, retains and verifies their encrypted values, then retrieves working copies. On resumption reuse those acquired target credentials; do not generate replacements. Standalone operation uses that section's native no-`pass` branch with only those two roles. Do not generate or inject a new bootstrap password: restored Keycloak data retains the actual administrator credentials and provider-created OIDC client secrets.
 
 Supply `INSTALL_DIR/repository/` with the selected repository's encryption password, transport username/password and optional CA as described in [Supply repository credentials](README.md#supply-repository-credentials). Both backup operation bindings default to the same append-only Secret; explicit Secret names remain supported. Reuse retained source inputs only when the repository survives unchanged; secondary recovery needs its own access. Keep administrator access to the recovered realm independently available for browser acceptance; it is not copied into the target or injected into the controller.
 
@@ -360,7 +357,7 @@ done
 
 Before installation, follow [Prepare TLS](README.md#prepare-tls) with the target `KUBE_CONTEXT`, `NS`, `KC_HOST` and rendered `TLS_SECRET` above. The namespace already exists, and the connection declaration retains the binding while target ingress is disabled. Complete either separate DNS-01 issuance or the supplied-certificate command before continuing; no application A-record cutover is needed for DNS-01 issuance.
 
-Retain the new target credentials independently.
+Keep target and source credential custody independently available through acceptance and the explicit rollback/retention decision. Recovery neither rotates the repository encryption key nor authorizes deleting old credentials or retained client secrets.
 
 The target ingress must preserve real client addresses for restricted acceptance. Base establishes this during provisioning; an externally supplied cluster must provide equivalent behavior. Verify allowed and denied access through the application route before activation.
 
