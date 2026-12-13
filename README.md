@@ -484,7 +484,7 @@ Enter the actual deployment directory. For the ordinary example:
 cd "${WORK_DIR_ROOT:-$HOME/bartl}/acme/acme-installation/clusters/cluster-1/applications/keycloak"
 ```
 
-For a nested replacement, enter its `applications/<instance>/deployments/<deployment>` directory instead. Wait for the next shell prompt: direnv loads cluster access and the recorded deployment/package through its approved selector. Do not select a deployment by exporting its key.
+For a nested replacement, enter its `applications/<instance>/deployments/<deployment>` directory instead. Wait for the next shell prompt: direnv loads cluster access and the recorded deployment/package through its approved deployment context file (`.envrc`). Do not select a deployment by exporting its key.
 
 Continue at the next prompt:
 
