@@ -374,88 +374,16 @@ printf '%s -> %s\n' "$KC_HOST" "$INGRESS_IPV4"
 
 Point the authorized hostname at the target ingress if its address changed. Certificate preparation is already complete and application ingress remains disabled until acceptance.
 
-For hosting.de, use a separate record-management credential, not the certificate runtime key `HOSTINGDE_API_KEY`. The retained installation's `operations.dns[KC_HOST].address` must identify the retired source address; a live DNS answer alone does not establish ownership. If that retained address is absent or ambiguous, stop and reconcile the installation record before changing DNS. This sequence supports exactly one A record and no AAAA or CNAME at this hostname:
+For hosting.de, use Base's [Change a service address](https://github.com/bartlapp/base-k3s/blob/main/README.md#change-a-service-address), with the separate operator credential rather than certificate-runtime `HOSTINGDE_API_KEY`. Read the retained source assignment before entering that procedure:
 
 ```bash
-set +x
-: "${HOSTINGDE_OPERATOR_API_KEY:?Supply the authorized record-management key in the environment}"
-export HOSTINGDE_OPERATOR_API_KEY
-DNS_ZONE=${DNS_ZONE:-$(yq -er '.providers[.dns.provider].scope.zone // .dns.root' "$VALUES")}
-SOURCE_IPV4=$(KC_HOST="$KC_HOST" yq -er '.operations.dns[strenv(KC_HOST)].address' "$VALUES")
-case "$KC_HOST" in "$DNS_ZONE"|*."$DNS_ZONE") ;; *) exit 1 ;; esac
-for address in "$SOURCE_IPV4" "$INGRESS_IPV4"; do
-  jq -en --arg ip "$address" '$ip | split(".") |
-    length == 4 and all(.[]; test("^(0|[1-9][0-9]{0,2})$") and tonumber <= 255)' >/dev/null
-done
-DNS_API=https://secure.hosting.de/api/dns/v1/json
-hostingde_request() {
-  jq -ce '. + {authToken:env.HOSTINGDE_OPERATOR_API_KEY}' |
-    curl --fail --silent --show-error --connect-timeout 10 --max-time 20 \
-      --header 'Content-Type: application/json' --data-binary @- "$DNS_API/$1" |
-    jq -e 'if .status == "success" or .status == "pending" then .
-      else error("hosting.de request failed; reconcile before retrying") end'
-}
-hostingde_zone() {
-  jq -nc --arg zone "$DNS_ZONE" '{filter:{field:"zoneName",value:$zone},limit:2,page:1}' |
-    hostingde_request zonesFind |
-    jq -e --arg zone "$DNS_ZONE" '
-      select(.status == "success" and .response.totalEntries == 1) |
-      .response.data | select(length == 1) | .[0] |
-      select(.zoneConfig.name == $zone)'
-}
-DNS_BEFORE=$(hostingde_zone)
-jq -e '.zoneConfig.status == "active"' <<<"$DNS_BEFORE" >/dev/null
-DNS_RECORD=$(jq -ce --arg host "$KC_HOST" --arg source "$SOURCE_IPV4" --arg target "$INGRESS_IPV4" '
-  [.records[] | select(.name == $host and (.type == "A" or .type == "AAAA" or .type == "CNAME"))] |
-  select(length == 1) | .[0] |
-  select(.type == "A" and (.content == $source or .content == $target)) |
-  {id,name,type,ttl,content} |
-  select((.id | type == "string" and length > 0) and (.ttl | type == "number"))
-' <<<"$DNS_BEFORE")
-printf '%s\n' "$DNS_RECORD" | jq .
+set -euo pipefail
+DNS_HOST="$KC_HOST"
+DNS_IPV4="$INGRESS_IPV4"
+DNS_SOURCE_IPV4=$(KC_HOST="$KC_HOST" yq -er '.operations.dns[strenv(KC_HOST)].address' "$VALUES")
 ```
 
-Only the content of that exact record changes; its ID, name, type and TTL remain intact. Skip the write if the target already matches. A `pending` API response is not completion: reread the zone until it is active and the exact record matches. Do not retry an uncertain write; rerun the read and reconcile first.
-
-```bash
-DNS_EXPECTED=$(jq -c --arg ip "$INGRESS_IPV4" '.content = $ip' <<<"$DNS_RECORD")
-if [ "$DNS_RECORD" != "$DNS_EXPECTED" ]; then
-  jq -nc --arg zone "$DNS_ZONE" --argjson record "$DNS_EXPECTED" \
-    '{zoneName:$zone,recordsToAdd:[],recordsToDelete:[],recordsToModify:[$record]}' |
-    hostingde_request recordsUpdate | jq '{status}'
-fi
-DNS_READY=false
-for attempt in $(seq 1 30); do
-  DNS_AFTER=$(hostingde_zone)
-  if jq -e --arg host "$KC_HOST" --argjson expected "$DNS_EXPECTED" '
-    .zoneConfig.status == "active" and
-    ([.records[] | select(.name == $host and (.type == "A" or .type == "AAAA" or .type == "CNAME")) |
-      {id,name,type,ttl,content}] == [$expected])
-  ' <<<"$DNS_AFTER" >/dev/null; then
-    DNS_READY=true
-    break
-  fi
-  sleep 5
-done
-test "$DNS_READY" = true
-```
-
-A failed or exhausted check blocks installation. Verify all three hosting.de authorities and both public resolvers before continuing:
-
-```bash
-for resolver in ns1.hosting.de ns2.hosting.de ns3.hosting.de; do
-  for type in A AAAA CNAME; do
-    dig @"$resolver" "$KC_HOST" "$type" +norecurse +noall +comments +answer
-  done
-done
-for resolver in 1.1.1.1 8.8.8.8; do
-  for type in A AAAA CNAME; do
-    dig @"$resolver" "$KC_HOST" "$type" +noall +comments +answer
-  done
-done
-```
-
-Require `NOERROR`, authoritative `aa` on all three authority replies, exactly the target A address, and no AAAA or CNAME answers. Public answers must match too; cached source answers require waiting for their TTL, not another write. After convergence, update only this hostname's retained address:
+An absent or ambiguous retained source address blocks the change; a live DNS answer alone does not establish ownership. Complete the linked inspection, exact-record update and authoritative/public/client-route verification, preserving the existing record ID and TTL. Its exclusive-A check rejects multiple records, AAAA and CNAME. For another selected provider, use its native interface with those same boundaries. A failed or pending check blocks installation. After convergence, update only this hostname's retained address:
 
 ```bash
 KC_HOST="$KC_HOST" INGRESS_IPV4="$INGRESS_IPV4" yq -i \

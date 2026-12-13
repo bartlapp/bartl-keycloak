@@ -148,6 +148,8 @@ printf '%s -> %s\n' "$KC_HOST" "$INGRESS_IPV4"
 
 Point `KC_HOST` to `INGRESS_IPV4` at the authorized DNS provider. Reuse a matching record and resolve any conflicting AAAA record. This application route is independent of DNS-01 certificate issuance.
 
+For hosting.de, set `DNS_HOST="$KC_HOST"` and `DNS_IPV4="$INGRESS_IPV4"` in this shell and follow Base's [initial service-DNS procedure](https://github.com/bartlapp/base-k3s/blob/main/README.md#prepare-service-dns), including publication verification. Reuse the authorized zone and separate operator credential; return here to the provider-independent authoritative check and source-binding retention below. The following deSEC blocks apply only when deSEC is selected.
+
 For deSEC, supply `DESEC_TOKEN` and select the zone. Inspect its current records:
 
 ```bash
