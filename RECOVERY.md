@@ -4,7 +4,7 @@ Use this runbook with the [README prerequisites](README.md#prerequisites) and a 
 
 ## Before starting
 
-Use workstation Bash and the [README prerequisites](README.md#prerequisites): retained installation/cluster context, operator tools and compatible backup access. Have the independently retained `installation.yaml`, protected database/repository inputs, administrator access to the recovered realm, backup history and encryption key available. The target cluster must already be prepared and independently accessible through its retained selector.
+Use workstation Bash and the [README prerequisites](README.md#prerequisites): retained installation/cluster context, operator tools and compatible backup access. Have the independently retained `installation.yaml`, protected database/repository inputs, administrator access to the recovered realm, backup history and encryption key available. The target cluster must already be prepared and independently accessible through its retained direnv cluster context file (`.envrc`).
 
 Run the sequence in one workstation Bash session; wait for a new shell prompt after each directory change so direnv selects the recorded context. Do not run the reachable-source branch against a lost source. The examples use the ordinary ACME paths; select the actual retained directories and recorded keys for the installation.
 
@@ -59,7 +59,7 @@ Choose exactly one source branch below, then continue at **Choose the target**.
 cd "${WORK_DIR_ROOT:-$HOME/bartl}/acme/acme-installation/clusters/cluster-1/applications/keycloak"
 ```
 
-For a nested replacement, enter its `applications/<instance>/deployments/<deployment>` directory instead. Wait for the next shell prompt so direnv loads its approved deployment selector and cluster access. Acquire its recorded chart and render connections without changing the recorded version:
+For a nested replacement, enter its `applications/<instance>/deployments/<deployment>` directory instead. Wait for the next shell prompt so direnv loads its approved deployment context file and cluster access. Acquire its recorded chart and render connections without changing the recorded version:
 
 ```bash
 set -euo pipefail
@@ -114,7 +114,7 @@ SOURCE_INSTANCE=$(SOURCE_DEPLOYMENT="$SOURCE_DEPLOYMENT" yq -er '.deployments[st
 SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -e '.services[strenv(SOURCE_INSTANCE)] != null' "$VALUES" >/dev/null
 ```
 
-Use retained source PVC/PV identities where available. A return is possible only after restoring the source directory's approved selector and independent cluster access; a protected-input copy alone is not a source context.
+Use retained source PVC/PV identities where available. A return is possible only after restoring the source directory's approved context file and independent cluster access; a protected-input copy alone is not a source context.
 
 **Choose the target.** Choose an unused deployment key and an unoccupied blue/green namespace on the prepared target cluster. Keep occupied slots until their retention decision permits release. Acquire the latest stable chart once and keep that exact target version on resumption, leaving the source package entry unchanged. For qualification, supply a verified archive through `TARGET_CHART_ARCHIVE`.
 
@@ -180,7 +180,7 @@ rm -r "$TARGET_CHART_STAGE"
 direnv allow "$TARGET_DIR"
 ```
 
-The target selector is approved but not entered; a reachable source remains selected for final capture and retirement.
+The target context file is approved but its directory is not entered; a reachable source remains selected for final capture and retirement.
 
 On a shared cluster, require CRD compatibility with every remaining controller; a separate namespace does not isolate it. If compatibility cannot be established, use a new target cluster.
 
@@ -560,7 +560,7 @@ Verify current-generation Ready, normal client access and the restored schedule.
 
 #### Interrupted cutover and a returning source
 
-After any lost acknowledgement, do not infer which generation is active from DNS or a local receipt. Re-enter each reachable deployment's approved selector and inspect the live CR UID, `spec.running`, replica intent, ingress, component Pods, native Jobs and PVC/PV bindings. Inspect authoritative DNS and actual allowed/denied HTTPS paths. Keep the old source stopped and its controller at zero.
+After any lost acknowledgement, do not infer which generation is active from DNS or a local receipt. Re-enter each reachable deployment's directory with its approved context file and inspect the live CR UID, `spec.running`, replica intent, ingress, component Pods, native Jobs and PVC/PV bindings. Inspect authoritative DNS and actual allowed/denied HTTPS paths. Keep the old source stopped and its controller at zero.
 
 If the shell was lost, select the already recorded target deployment, not a new placement. Derive its directory from the retained installation record:
 
@@ -676,7 +676,7 @@ Explicitly enter the retained source deployment directory, not the example defau
 cd "$SOURCE_DIR"
 ```
 
-Wait for the next shell prompt. Require the retained selector and independent cluster access:
+Wait for the next shell prompt. Require the retained context file and independent cluster access:
 
 ```bash
 test "$DEPLOYMENT" = "$SOURCE_DEPLOYMENT"
