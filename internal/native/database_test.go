@@ -255,12 +255,16 @@ func startupDatabase(t *testing.T) (context.Context, *pgx.Conn, *pgx.Conn, strin
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { locker.Close(context.Background()) })
-	cfg.User = name
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close(context.Background()) })
+	// Authenticate with the supplied administrator DSN, then exercise Observe
+	// as the synthetic owner under both trust and password authentication.
+	if _, err := conn.Exec(ctx, "SET ROLE "+identifier); err != nil {
+		t.Fatal(err)
+	}
 	return ctx, locker, conn, "bartl-keycloak:qualification:instance:application:pvc"
 }
 
