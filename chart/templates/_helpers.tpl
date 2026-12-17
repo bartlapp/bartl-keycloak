@@ -1,8 +1,8 @@
 {{- define "keycloak.controllerImage" -}}
-ghcr.io/bartlapp/bartl-keycloak-controller@sha256:2fd8230c7ae69770f4fb537d89ea14267a388f5b9060698a97179d6748861866
+ghcr.io/bartlapp/bartl-keycloak-controller@sha256:b04e8aa37bab2b6cfa45f9c737404708bc99244fabdbeb201efc7dc0299a2cbc
 {{- end -}}
 {{- define "keycloak.backupImage" -}}
-ghcr.io/bartlapp/bartl-keycloak-backup@sha256:0e9d9fa336c9e5f76926fae7233de8948536a7ae7f363cb7ed35c5d1b49be0b9
+ghcr.io/bartlapp/bartl-keycloak-backup@sha256:20e1ab5cc9397d6e0c602fb0be21e812c482e21c329c8d5cb890a5f97d3f7d9a
 {{- end -}}
 {{- define "keycloak.labels" -}}
 app.kubernetes.io/name: bartl-keycloak
