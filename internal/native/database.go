@@ -158,46 +158,14 @@ func KeycloakStart() error {
 		return errors.New("startup database connection unavailable")
 	}
 	defer conn.Close(ctx)
-	binding := os.Getenv("BARTL_DATABASE_BINDING")
-	if _, err = conn.Exec(ctx, "SELECT pg_advisory_lock(748920164)"); err != nil {
-		return err
-	}
-	o, err := Observe(ctx, conn, binding)
-	if err != nil {
-		return fmt.Errorf("startup native observation refused: %w", err)
-	}
-	recovery, err := ReadRecovery(ctx, conn, binding)
-	if err != nil {
-		return err
-	}
 	initial, _ := strconv.ParseBool(os.Getenv("BARTL_ALLOW_EMPTY"))
-	switch {
-	case initial && o.Classification == "Absent":
-		if os.Getenv("KC_BOOTSTRAP_ADMIN_USERNAME") == "" || os.Getenv("KC_BOOTSTRAP_ADMIN_PASSWORD") == "" {
-			return errors.New("fresh initialization requires nonempty bootstrap credentials")
-		}
-		var populated bool
-		if err = conn.QueryRow(ctx, "SELECT EXISTS ("+recoveryObjectsSQL+")").Scan(&populated); err != nil || populated {
-			return errors.New("first-start target is no longer confirmed empty")
-		}
-		claim := binding + ":initialization-started"
-		if recovery != nil {
-			if recovery.OperationID != os.Getenv("BARTL_RECOVERY_ID") || recovery.Phase != "NoBackup" || recovery.InitializationStarted {
-				return errors.New("first-start recovery claim does not match native operation")
-			}
-			recovery.InitializationStarted = true
-			claim = recoveryComment(recovery)
-		}
-		if _, err = conn.Exec(ctx, "COMMENT ON DATABASE "+pgx.Identifier{c.Database}.Sanitize()+" IS "+literal(claim)); err != nil {
-			return err
-		}
-	case o.Classification == "Restored" || o.Classification == "Transition":
-		if err := AdmitTransition(ctx, conn, binding, os.Getenv("BARTL_RECOVERY_ID")); err != nil {
-			return err
-		}
-	case o.Classification == "Valid":
-	default:
-		return fmt.Errorf("startup refused: %s (%s)", o.Classification, o.Reason)
+	o, err := admitStartup(ctx, conn, os.Getenv("BARTL_DATABASE_BINDING"), startupAdmission{
+		initial:     initial,
+		bootstrap:   os.Getenv("KC_BOOTSTRAP_ADMIN_USERNAME") != "" && os.Getenv("KC_BOOTSTRAP_ADMIN_PASSWORD") != "",
+		operationID: os.Getenv("BARTL_RECOVERY_ID"),
+	})
+	if err != nil {
+		return err
 	}
 	if o.Classification != "Absent" {
 		os.Setenv("KC_SPI_CONNECTIONS_JPA__QUARKUS__INITIALIZE_EMPTY", "false")
@@ -207,4 +175,71 @@ func KeycloakStart() error {
 	// Releasing this connection before exec leaves no custom supervisor around kc.sh.
 	conn.Close(ctx)
 	return syscall.Exec("/opt/keycloak/bin/kc.sh", []string{"/opt/keycloak/bin/kc.sh", "start"}, os.Environ())
+}
+
+type startupAdmission struct {
+	initial, bootstrap bool
+	operationID        string
+}
+
+func admitStartup(ctx context.Context, conn *pgx.Conn, binding string, admission startupAdmission) (Observation, error) {
+	// A coherent read-only observation is enough for current-version startup:
+	// restore/init require absence, and migration requires non-Valid state.
+	// Online capture does not change those facts or need to exclude kc.sh.
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Observation{}, err
+	}
+	defer tx.Rollback(ctx)
+	o, err := Observe(ctx, conn, binding)
+	if err != nil {
+		return o, fmt.Errorf("startup native observation refused: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return o, err
+	}
+	if o.Classification == "Valid" {
+		return o, nil
+	}
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock(748920164)"); err != nil {
+		return Observation{}, err
+	}
+	// Never carry an unlocked state-changing decision across lock acquisition.
+	o, err = Observe(ctx, conn, binding)
+	if err != nil {
+		return o, fmt.Errorf("startup native observation refused: %w", err)
+	}
+	recovery, err := ReadRecovery(ctx, conn, binding)
+	if err != nil {
+		return o, err
+	}
+	switch {
+	case admission.initial && o.Classification == "Absent":
+		if !admission.bootstrap {
+			return o, errors.New("fresh initialization requires nonempty bootstrap credentials")
+		}
+		var populated bool
+		if err = conn.QueryRow(ctx, "SELECT EXISTS ("+recoveryObjectsSQL+")").Scan(&populated); err != nil || populated {
+			return o, errors.New("first-start target is no longer confirmed empty")
+		}
+		claim := binding + ":initialization-started"
+		if recovery != nil {
+			if recovery.OperationID != admission.operationID || recovery.Phase != "NoBackup" || recovery.InitializationStarted {
+				return o, errors.New("first-start recovery claim does not match native operation")
+			}
+			recovery.InitializationStarted = true
+			claim = recoveryComment(recovery)
+		}
+		if err = setDatabaseComment(ctx, conn, claim); err != nil {
+			return o, err
+		}
+	case o.Classification == "Restored" || o.Classification == "Transition":
+		if err := AdmitTransition(ctx, conn, binding, admission.operationID); err != nil {
+			return o, err
+		}
+	case o.Classification == "Valid":
+	default:
+		return o, fmt.Errorf("startup refused: %s (%s)", o.Classification, o.Reason)
+	}
+	return o, nil
 }

@@ -70,7 +70,7 @@ The [maintainer procedures](#maintainer-procedures) qualify the standalone path 
 
 Restic retrieves a recovery point; it does not restore PostgreSQL. The recovery Job verifies one selected archive and runs `pg_restore --exit-on-error --no-owner --no-acl`, then executes the generated SQL, target binding checks and completion record through one `psql --single-transaction --set=ON_ERROR_STOP=1` connection.
 
-Advisory lock `748920164` protects capture and startup/transition admission in the owned database. Exclusion must live on the executing SQL connection: a separate monitoring connection cannot fence a surviving restore. CronJob concurrency policy, Job names and controller leader Leases cannot exclude manual/duplicate workers or already executing SQL.
+Advisory lock `748920164` protects capture and state-changing startup/transition admission in the owned database. Established current-version startup validates ownership, target binding, recovery state and native model version in one read-only repeatable-read snapshot without this lock, so an online backup does not block ordinary restart. Other startup paths acquire exclusion and repeat observation before admitting initialization or transition. Exclusion must live on the executing SQL connection: a separate monitoring connection cannot fence a surviving restore. CronJob concurrency policy, Job names and controller leader Leases cannot exclude manual/duplicate workers or already executing SQL.
 
 The capture manifest's repository ID identifies its origin, not necessarily the destination after `restic copy`. Recovery binds the destination repository and snapshot while verifying original capture identity and integrity; requiring repository IDs to match would break secondary recovery.
 
