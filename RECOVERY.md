@@ -1,12 +1,12 @@
 # Keycloak recovery and replacement
 
-Use this runbook with the [README prerequisites](README.md#prerequisites) and a selected `keycloak.bartl.sh/v1alpha2` package on independent empty storage. The [README](README.md) owns acquisition and routine operation; [release records](https://github.com/bartlapp/bartl-keycloak/releases) identify version-specific qualification and limits.
+Use this runbook to recover after source loss, replace a reachable deployment or upgrade the package. All three use a verified backup and an independent target. For an ordinary restart on retained storage, [resume the existing deployment](README.md#resume-an-existing-deployment). After a lost cutover acknowledgement, start at [Interrupted cutover](#interrupted-cutover-and-a-returning-source); do not register a new target.
 
 ## Before starting
 
-Use workstation Bash and the [README prerequisites](README.md#prerequisites): retained installation/cluster context, operator tools and compatible backup access. Have the independently retained `installation.yaml`, protected database/repository inputs, administrator access to the recovered realm, backup history and encryption key available. The target cluster must already be prepared and independently accessible through its retained direnv cluster context file (`.envrc`).
+Meet the [README prerequisites](README.md#prerequisites). Have the independently retained `installation.yaml`, exact destination artifacts, protected database and repository inputs, backup history and encryption key, and administrator access to the recovered realm. Prepare independent access through the target's approved cluster `.envrc`. If the file needs rebuilding, use [Base's context reconstruction](https://github.com/bartlapp/base-k3s/blob/main/README.md#reconstruct-direnv-context-files).
 
-Run the sequence in one workstation Bash session; wait for a new shell prompt after each directory change so direnv selects the recorded context. Do not run the reachable-source branch against a lost source. The examples use the ordinary ACME paths; select the actual retained directories and recorded keys for the installation.
+Use one workstation Bash session. Wait for a new prompt after each directory change so direnv loads the selected context. Use the actual retained directories and keys in place of the ACME example.
 
 ```bash
 set -euo pipefail
@@ -15,7 +15,7 @@ umask 077
 
 ## Recover or replace a deployment
 
-The package restores the latest matching complete point and performs supported native migration automatically. For planned replacement, prepare capacity, the target artifact, protected inputs and usable backup history before interruption. Use the installation's agreed interruption, data-loss and acceptance limits.
+The package restores the latest matching complete point and runs supported native migration. Use the agreed interruption, data-loss and acceptance limits. For planned replacement, prepare capacity, the target artifacts, protected inputs and usable backup history before interrupting service.
 
 | Recovery input        | Supported contract                                                                                                                                                                                    |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -32,20 +32,18 @@ quay.io/keycloak/keycloak:26.6.2@sha256:f9ba7b2af90db8dc749a57ca9aedca51e840cb92
 docker.io/library/postgres:17.6@sha256:00bc86618629af00d2937fdc5a5d63db3ff8450acf52f0636ec813c7f4902929
 ```
 
-Retain the destination chart and its pinned runtime/worker images independently.
+Keep the destination chart and its pinned runtime and worker images independently obtainable. [Release records](https://github.com/bartlapp/bartl-keycloak/releases) distinguish the declared profile above from qualification with exact artifacts.
 
-Source and target keep the same `VALUES`, logical instance and hostname, but use independent namespaces, PVCs, database passwords and deployment intent. Another namespace on the same host does not establish host/provider-loss protection.
+The source and target share `VALUES`, logical instance and hostname, not namespaces, PVCs, database passwords or deployment intent. A separate namespace on the same host does not protect against host or provider loss.
 
-Choose the starting mode:
+| Starting condition      | What to do with the source                                                                                             |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Reachable               | Select the source, drain Keycloak, capture final writes with PostgreSQL still running, then stop all source execution. |
+| Lost or already retired | Use independently retained inputs and a verified point. Do not contact the source; keep any returning source isolated. |
 
-| Starting condition             | Source handling                                                                                                                                                 |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Reachable source               | Resume it as described below, capture final writes with PostgreSQL running, then retire all source processes.                                                   |
-| Lost or already retired source | Use independently retained inputs and a verified recovery point, without contacting the source. The operator keeps a returning source isolated from production. |
+Under [service authority and promotion](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#service-authority-and-promotion), the operator confirms source exclusion before production cutover. DNS and unreachability do not establish exclusion. A reachable source requires Kubernetes administrative control, ordinary users denied workload and CR mutation, and reconcilers, GitOps pipelines and scripts paused where they could undo the stop. Where the source is lost, use independent infrastructure or dependency controls.
 
-The operator owns [source isolation and activation](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#service-authority-and-promotion). Unreachability and DNS changes do not isolate a source. The reachable-source commands require Kubernetes administrative control, with ordinary users denied workload/CR mutation. Pause reconcilers, GitOps pipelines and scheduled scripts that could undo the stop intent. For a lost source, use independent infrastructure/dependency controls. Unresolved isolation blocks production activation, not independent reconstruction.
-
-For secondary recovery, use that repository's URL, credentials, encryption key and full **destination** snapshot ID (also after `restic copy`). Verify the matching point before reconstruction; lookup or integrity errors stop startup.
+For secondary recovery, verify the point in that repository and use its URL, credentials, encryption key and full **destination** snapshot ID, including after `restic copy`. Lookup or integrity errors stop startup.
 
 ### Recover onto fresh storage
 
@@ -53,13 +51,13 @@ For secondary recovery, use that repository's URL, credentials, encryption key a
 
 Choose exactly one source branch below, then continue at **Choose the target**.
 
-**Reachable source.** Enter its actual deployment directory; for the ordinary example:
+**Reachable source.** Enter its actual [deployment directory](README.md#resume-an-existing-deployment). For the ordinary example:
 
 ```bash
 cd "${WORK_DIR_ROOT:-$HOME/bartl}/acme/acme-installation/clusters/cluster-1/applications/keycloak"
 ```
 
-For a nested replacement, enter its `applications/<instance>/deployments/<deployment>` directory instead. Wait for the next shell prompt so direnv loads its approved deployment context file and cluster access. Acquire its recorded chart and render connections without changing the recorded version:
+For a nested replacement, use `applications/<instance>/deployments/<deployment>`. At the next prompt, direnv selects the source. Use its recorded chart to render connections; do not change the source package version.
 
 ```bash
 set -euo pipefail
@@ -86,7 +84,7 @@ INGRESS_NAMESPACE=$(yq -er '.services[strenv(INSTANCE)].endpoints.https.controll
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o yaml
 ```
 
-Retain the selected source context and complete service configuration before changing target inputs:
+Keep the source context, live identity and service settings in this shell before changing target inputs. The return procedure needs these values:
 
 ```bash
 SOURCE_DEPLOYMENT=$DEPLOYMENT
@@ -103,7 +101,7 @@ SOURCE_STATIC_RETURN=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakap
   jq -c '{spec:{ingress:.spec.ingress,backup:.spec.backup}}')
 ```
 
-**Lost or already retired source.** Skip the reachable-source commands. Select the independently retained installation root and source deployment key without contacting it. Set `SOURCE_DIR` to the recovered database/repository inputs; it need not contain a usable source context or a backup receipt. For the ordinary example:
+**Lost or already retired source.** Skip the reachable-source commands. Select the retained installation and source deployment key without contacting the source. Point `SOURCE_DIR` at the recovered database and repository inputs; no source context file or backup receipt is needed for reconstruction. For the ordinary example:
 
 ```bash
 export WORK_DIR="${WORK_DIR_ROOT:-$HOME/bartl}/acme/acme-installation"
@@ -114,9 +112,9 @@ SOURCE_INSTANCE=$(SOURCE_DEPLOYMENT="$SOURCE_DEPLOYMENT" yq -er '.deployments[st
 SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -e '.services[strenv(SOURCE_INSTANCE)] != null' "$VALUES" >/dev/null
 ```
 
-Use retained source PVC/PV identities where available. A return is possible only after restoring the source directory's approved context file and independent cluster access; a protected-input copy alone is not a source context.
+Keep retained source PVC/PV identities where available. To return to the source you need its approved context and independent cluster access; credentials for reconstruction alone are not enough.
 
-**Choose the target.** Choose an unused deployment key and an unoccupied blue/green namespace on the prepared target cluster. Keep occupied slots until their retention decision permits release. Acquire the latest stable chart once and keep that exact target version on resumption, leaving the source package entry unchanged. For qualification, supply a verified archive through `TARGET_CHART_ARCHIVE`.
+**Choose the target.** Use an unused deployment key and an empty namespace on the prepared cluster. Do not reuse a slot still under retention. Select the latest stable chart once, or set `TARGET_CHART_ARCHIVE` to a verified qualification archive. Keep the recorded target version on resumption and leave the source package entry unchanged.
 
 ```bash
 set -euo pipefail
@@ -180,11 +178,9 @@ rm -r "$TARGET_CHART_STAGE"
 direnv allow "$TARGET_DIR"
 ```
 
-The target context file is approved but its directory is not entered; a reachable source remains selected for final capture and retirement.
+The target context is approved, but leave the current directory unchanged for final source capture and retirement.
 
-On a shared cluster, require CRD compatibility with every remaining controller; a separate namespace does not isolate it. If compatibility cannot be established, use a new target cluster.
-
-For a replacement on the source's supplied cluster, compare the installed definition with a server-normalized dry run of the retained target definition. This includes Kubernetes defaults without changing the shared CRD:
+Namespaces share the CRD. A shared cluster is suitable only if the CRD is compatible with every remaining controller. Run this comparison only with the reachable source's supplied cluster context loaded. The server-normalized dry run includes Kubernetes defaults without changing the CRD:
 
 ```bash
 if [ "$TARGET_CLUSTER" = "$CLUSTER_ID" ]; then
@@ -197,22 +193,20 @@ if [ "$TARGET_CLUSTER" = "$CLUSTER_ID" ]; then
 fi
 ```
 
-An identical spec supports these package/controller versions on the existing shared definition. A difference requires an explicit compatibility assessment; without that evidence, use a new target cluster rather than changing the shared schema during cutover.
+An identical spec supports these package/controller versions. If it differs, require an explicit compatibility assessment or use a new cluster. Do not change the shared schema in cutover.
 
-Choose the administrator's actual source CIDR for restricted acceptance. Ingress must preserve client IPs and enforce the allowlist without direct-service, NodePort or alternate-ingress bypass; maintenance restricts both login and administration.
+Select the administrator's actual source CIDR. The restricted route must preserve that address and deny login and administration to ordinary clients, with no direct-service, NodePort or alternate-ingress bypass.
 
 ```bash
 export ADMIN_CIDR=203.0.113.10/32  # Replace with the authorized administrator's actual source CIDR.
 SOURCE_INSTANCE="$SOURCE_INSTANCE" yq -i '.services[strenv(SOURCE_INSTANCE)].ingress.administratorSourceRanges = [strenv(ADMIN_CIDR)]' "$VALUES"
 ```
 
-The supported package's native NetworkPolicy limits Keycloak egress to its own PostgreSQL, Keycloak peers and cluster DNS. It therefore isolates restored SMTP, LDAP/federation and remote custom-listener endpoints before startup, provided NetworkPolicy is enforced and no additional selecting policy grants egress. Do not add production dependency grants during acceptance. The executable policy inspection and probe below are mandatory; a policy object alone is not proof of enforcement. Extensions requiring additional network or persistent state need their own supported inventory and procedure before this run can proceed.
+Before startup, enforced NetworkPolicy must allow Keycloak to reach only its own PostgreSQL, Keycloak peers and cluster DNS. Additional selecting policies can reopen production effects such as SMTP, LDAP/federation or remote listeners. Do not grant that access during acceptance. Inspect the policies before startup and run the [denial probes](#5-accept-under-restricted-access) after startup. Extensions needing additional network or persistent state require a supported inventory and procedure before you continue.
 
 #### 2. Capture final writes and retire a reachable source
 
-For a lost or already retired source, skip these source commands and continue at [Prepare independent target access](#3-prepare-independent-target-access-storage-and-credentials); the operator handles source isolation independently. For a reachable source, exclude concurrent Helm and manual backup operations during handover.
-
-With the source still selected, suspend schedules, withdraw access and reduce only Keycloak:
+If the source is lost or already retired, skip to [Prepare independent target access](#3-prepare-independent-target-access-storage-and-credentials). Otherwise exclude concurrent Helm and manual backup operations. Keep the source selected, suspend scheduling, withdraw ingress and set only Keycloak to zero replicas:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" patch keycloakapplication/keycloak --type=merge \
@@ -227,7 +221,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,jobs
 kubectl --context "$KUBE_CONTEXT" -n "$NS" rollout status statefulset/keycloak-db --timeout=5m
 ```
 
-Confirm graceful drain, current-generation `Quiescent=True`, no Keycloak process or unresolved native Job and failed public login, including established connections. PostgreSQL must remain ready with `spec.running: true` for final capture. Resolve uncertain Jobs first; do not force-delete Pods to pass.
+Require graceful drain, current-generation `Quiescent=True`, no Keycloak process or unresolved native Job, and denied public login including established connections. Keep `spec.running: true` and PostgreSQL ready for capture. Resolve uncertain Jobs rather than force-deleting Pods.
 
 ```bash
 FINAL="keycloak-final-$(date -u +%Y%m%d%H%M%S)"
@@ -238,7 +232,7 @@ jq -e '.snapshotID | test("^[a-f0-9]{64}$")' "$SOURCE_DIR/backup-result.json"
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pvc -o json > "$SOURCE_DIR/source-pvc.json"
 ```
 
-After a verified final backup and completed Jobs, stop the whole source:
+After verifying final capture and Job completion, stop the whole source and then its controller:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" patch keycloakapplication/keycloak \
@@ -250,13 +244,11 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" wait --for=delete pod \
   -l app.kubernetes.io/name=keycloak-controller --timeout=5m
 ```
 
-Require no source component or native worker still running. Keep source PVCs intact and restart automation disabled.
+Confirm no source component or worker remains. Preserve source PVCs and keep restart automation disabled.
 
 #### 3. Prepare independent target access, storage and credentials
 
-Use independently retained deployment, cluster, package and protected-input bindings for source-loss recovery, without contacting the source.
-
-Select the full ID of the latest verified matching snapshot in the target repository. For the final primary capture:
+Select the latest verified matching snapshot by its full ID. For final primary capture, read and check the receipt; without it, read the independently retained selection:
 
 ```bash
 if [ -f "$SOURCE_DIR/backup-result.json" ]; then
@@ -271,9 +263,9 @@ else
 fi
 ```
 
-For secondary recovery, select its verified destination snapshot ID as `EXPECTED_SNAPSHOT` now. Update the destination and explicit credential bindings only after entering the target deployment below, before rendering its connections. Do not reuse a primary repository's snapshot ID or access credentials.
+For a secondary, set `EXPECTED_SNAPSHOT` to the verified ID in that repository. Update the destination and explicit credential bindings after selecting the target directory, before rendering connections.
 
-Retain the selected primary or secondary snapshot as the target's reconstruction input before discarding receipts. This point binds to the registered target, so source disposal does not erase it; it is not an acceptance or retirement record:
+Retain the selected snapshot against the target deployment before discarding receipts. This is a reconstruction input that survives source disposal, not evidence of acceptance or retirement:
 
 ```bash
 SOURCE_INSTANCE="$SOURCE_INSTANCE" TARGET_DEPLOYMENT="$TARGET_DEPLOYMENT" EXPECTED_SNAPSHOT="$EXPECTED_SNAPSHOT" yq -i '
@@ -297,15 +289,13 @@ Enter the prepared target **deployment** directory, keeping the same `VALUES`:
 cd "$TARGET_DIR"
 ```
 
-Wait for the next shell prompt: direnv selects target cluster access, placement and the already acquired version-specific `CHART`.
-
-The target retains the recovering logical instance. Confirm that selection before changing its repository:
+At the next prompt, direnv selects target access, placement and the acquired `CHART`. Confirm the target keeps the source's logical instance before changing the repository:
 
 ```bash
 test "$INSTANCE" = "$SOURCE_INSTANCE"
 ```
 
-For secondary recovery, now update the configured destination and any explicit reader/writer Secret bindings in `installation.yaml`. For a direct selection use [Select an external repository](README.md#select-an-external-repository); for composed backup use [Select a composed Restic repository](README.md#select-a-composed-restic-repository) with the selected secondary deployment/repository. Complete its ordinary provider-preparation handoff and return to this target shell before continuing. Never add a direct URL to an endpoint binding. The ordinary composed block preserves explicit credential bindings; deliberately rebind their access and supply the selected repository's scoped credentials below. The target connections must describe that destination.
+For secondary recovery, update the destination and any explicit reader/writer Secret references in `installation.yaml`. Follow [Select an external repository](README.md#select-an-external-repository) or [Select a composed Restic repository](README.md#select-a-composed-restic-repository), not both. Complete any composed-provider handoff and return to this target shell. Rebind access to the selected repository; a repository change does not clear earlier explicit Secret names.
 
 Check the target API endpoint before creating runtime resources:
 
@@ -327,9 +317,11 @@ TLS_SECRET=$(yq -er '.credentials.bindings[strenv(INSTANCE)].tls.secretName' "$I
 INGRESS_NAMESPACE=$(yq -er '.services[strenv(INSTANCE)].endpoints.https.controllerNamespace' "$INSTALL_DIR/connections.yaml")
 ```
 
-Before any controller executes, inspect the target namespace for **all** egress policies. The package's Keycloak policy must remain the only egress grant selecting Keycloak; policies combine by union. Supplied clusters must provide enforced NetworkPolicy, CoreDNS's documented `kube-system`/`k8s-app=kube-dns` labels, and no host-network or admission mutation bypass. Otherwise stop and establish those prerequisites.
+For secondary recovery, verify the request in `connections.yaml` and the effective repository binding in `installation.yaml` before creating Secrets.
 
-Use a different source/target cluster-namespace tuple and empty target storage. Do not copy PVC annotations, application status or database-binding metadata. Keep database names and the recovered administrator; prepare only the non-secret metadata here:
+Before the target controller runs, inspect all policies selecting Keycloak. NetworkPolicy allows the union of matching grants; only the package's policy may grant Keycloak egress. A supplied cluster must enforce NetworkPolicy, provide CoreDNS with the `kube-system` namespace and `k8s-app=kube-dns` label, and prevent host-network or admission-mutation bypass. Stop if these conditions are absent.
+
+Use a different source/target cluster-namespace tuple and empty target storage. Do not copy PVC annotations, CR status or database-binding metadata. Prepare non-secret database metadata:
 
 ```bash
 mkdir -p "$INSTALL_DIR/credentials/database" "$INSTALL_DIR/credentials/database-admin"
@@ -338,9 +330,9 @@ cp "$SOURCE_DIR/credentials/database/database" "$INSTALL_DIR/credentials/databas
 printf postgres > "$INSTALL_DIR/credentials/database-admin/username"
 ```
 
-Before creating target runtime Secrets, follow [Retain deployment passwords](README.md#retain-deployment-passwords) for `database` and `database-admin` only, with the selected target `DEPLOYMENT` and `INSTALL_DIR`. This binds target-owned inputs before generation, retains and verifies their encrypted values, then retrieves working copies. On resumption reuse those acquired target credentials; do not generate replacements. Standalone operation uses that section's native no-`pass` branch with only those two roles. Do not generate or inject a new bootstrap password: restored Keycloak data retains the actual administrator credentials and provider-created OIDC client secrets.
+Follow [Retain deployment passwords](README.md#retain-deployment-passwords) with the target `DEPLOYMENT` and `INSTALL_DIR`, for `database` and `database-admin` only. Complete independent custody and retrieval before creating Secrets. On resumption reuse those acquired target credentials. For operation without `pass`, use the same section's standalone branch with only those roles. Do not inject a new bootstrap password; recovery preserves the actual administrator credentials and provider-created OIDC client secrets.
 
-Supply `INSTALL_DIR/repository/` with the selected repository's encryption password, transport username/password and optional CA as described in [Supply repository credentials](README.md#supply-repository-credentials). Both backup operation bindings default to the same append-only Secret; explicit Secret names remain supported. Reuse retained source inputs only when the repository survives unchanged; secondary recovery needs its own access. Keep administrator access to the recovered realm independently available for browser acceptance; it is not copied into the target or injected into the controller.
+Supply the selected repository's inputs in `INSTALL_DIR/repository/` through [Supply repository credentials](README.md#supply-repository-credentials). Reuse retained source repository inputs only if the repository survives unchanged. For a secondary, use its own inputs. The controller does not need realm administrator access; retain it separately for browser acceptance.
 
 ```bash
 for pair in credentials/database:database credentials/database-admin:databaseAdmin; do
@@ -355,15 +347,15 @@ for name in $(yq -er '.credentials.bindings[strenv(INSTANCE)] | [.backupReader.s
 done
 ```
 
-Before installation, follow [Prepare TLS](README.md#prepare-tls) with the target `KUBE_CONTEXT`, `NS`, `KC_HOST` and rendered `TLS_SECRET` above. The namespace already exists, and the connection declaration retains the binding while target ingress is disabled. Complete either separate DNS-01 issuance or the supplied-certificate command before continuing; no application A-record cutover is needed for DNS-01 issuance.
+With the target namespace and connections ready, follow [Prepare TLS](README.md#prepare-tls) using its `KUBE_CONTEXT`, `NS`, `KC_HOST` and `TLS_SECRET`. Return when the Secret exists. The connection declaration supplies the binding even with ingress disabled.
 
-Keep target and source credential custody independently available through acceptance and the explicit rollback/retention decision. Recovery neither rotates the repository encryption key nor authorizes deleting old credentials or retained client secrets.
-
-The target ingress must preserve real client addresses for restricted acceptance. Base establishes this during provisioning; an externally supplied cluster must provide equivalent behavior. Verify allowed and denied access through the application route before activation.
+Keep both sets of protected inputs independently available through acceptance and the rollback or retention decision. Recovery neither rotates the repository encryption key nor authorizes deleting old credentials or retained client secrets.
 
 #### 4. Route DNS, install and inspect reconstruction
 
-For this production-hostname routing sequence, the operator first confirms source isolation. The package's reconstruction itself does not require predecessor access or exclusion proof. Discover the target ingress address:
+This sequence verifies production DNS before target installation, moving the hostname if the address changes. Confirm source isolation before using that route. The [application contract](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#inputs-and-authorization) does not require proof of predecessor exclusion for reconstruction on a genuinely isolated target. This runbook does not provide a separate isolated-install sequence when production DNS or source isolation is unresolved.
+
+Discover the target ingress address:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$INGRESS_NAMESPACE" get service traefik -o wide
@@ -372,7 +364,7 @@ INGRESS_IPV4=$(kubectl --context "$KUBE_CONTEXT" -n "$INGRESS_NAMESPACE" get ser
 printf '%s -> %s\n' "$KC_HOST" "$INGRESS_IPV4"
 ```
 
-Point the authorized hostname at the target ingress if its address changed. Certificate preparation is already complete and application ingress remains disabled until acceptance.
+Point the production hostname at the target ingress if the address changed. The certificate is already prepared, and application ingress stays disabled until the restricted acceptance step.
 
 For hosting.de, use Base's [Change a service address](https://github.com/bartlapp/base-k3s/blob/main/README.md#change-a-service-address), with the separate operator credential rather than certificate-runtime `HOSTINGDE_API_KEY`. Read the retained source assignment before entering that procedure:
 
@@ -383,14 +375,14 @@ DNS_IPV4="$INGRESS_IPV4"
 DNS_SOURCE_IPV4=$(KC_HOST="$KC_HOST" yq -er '.operations.dns[strenv(KC_HOST)].address' "$VALUES")
 ```
 
-An absent or ambiguous retained source address blocks the change; a live DNS answer alone does not establish ownership. Complete the linked inspection, exact-record update and authoritative/public/client-route verification, preserving the existing record ID and TTL. Its exclusive-A check rejects multiple records, AAAA and CNAME. For another selected provider, use its native interface with those same boundaries. A failed or pending check blocks installation. After convergence, update only this hostname's retained address:
+An absent or ambiguous retained source address blocks the change; a live DNS answer does not establish ownership. Complete the linked inspection, exact A-record update and authoritative, public and client-route checks. Preserve the record ID and TTL; multiple records, AAAA or CNAME at the hostname fail the check. For another provider, use its native interface with the same limits. On this production route, do not install while the change or verification is pending or failed. Once verified, update only this hostname's retained address:
 
 ```bash
 KC_HOST="$KC_HOST" INGRESS_IPV4="$INGRESS_IPV4" yq -i \
   '.operations.dns[strenv(KC_HOST)].address = strenv(INGRESS_IPV4)' "$VALUES"
 ```
 
-Create the target CR with explicitly selected **new** intent before controller execution. Do not copy the source CR or its stopped settings. Follow [Select initial runtime intent before controller execution](README.md#select-initial-runtime-intent-before-controller-execution), choosing `INITIAL_RUNNING=true INITIAL_REPLICAS=1`; its native `create` rejects an occupied CR. Keep the selected target's static ingress disabled, maintenance true and schedules suspended as recorded above, then run its Helm install command.
+Create the target CR before controller execution using [Select initial runtime intent before controller execution](README.md#select-initial-runtime-intent-before-controller-execution). Set `INITIAL_RUNNING=true INITIAL_REPLICAS=1`; do not copy source intent. Keep target ingress disabled, maintenance enabled and scheduled backups suspended. Run the linked Helm install, then return here without doing the README's bootstrap login.
 
 Continue after Helm installation:
 
@@ -406,11 +398,13 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get pvc -o json > "$INSTALL_DIR/targe
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get deployments,statefulsets,pods
 ```
 
-Compare source and target PVC UIDs and backing PVs; they must be independent. Check the operation's repository and snapshot identity. A different snapshot is failed recovery even if the target reports Ready: keep it isolated. Reconstruction retains native Keycloak session behavior without forced logout or a new revocation cutoff. Authentication and authorization changes after the selected backup may be lost; security-incident recovery requires reconciliation of affected access before activation.
+Verify independent PVC UIDs and backing PVs against retained source identities where available. Check both the repository and snapshot in the operation record. Keep the target isolated if it reports another point, even when Ready.
+
+Recovery restores the selected point's authentication and authorization state without forcing logout or advancing revocation cutoffs. Later revocations, password changes, account disablements and permission changes may be lost. In security-incident recovery, reconcile affected identities and access before activation.
 
 #### 5. Accept under restricted access
 
-The operator confirms source isolation through the chosen source or infrastructure controls before enabling the target's administrator-restricted route. Target Ready does not establish that isolation:
+Confirm source isolation still holds before enabling the administrator-restricted route. Target Ready does not prove it:
 
 ```bash
 yq -i '.operations.deployments[strenv(DEPLOYMENT)].ingressEnabled = true' "$VALUES"
@@ -424,9 +418,9 @@ curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 2 
 jq -e --arg issuer "$KC_URL/realms/master" '.issuer == $issuer' "$INSTALL_DIR/restored-discovery.json"
 ```
 
-The HTTPS probe allows the ingress controller to apply the new route after application reconciliation. It still requires trusted TLS and HTTP success; persistent failure blocks acceptance.
+Require current-generation Ready, trusted TLS and unchanged issuer. The retries allow time for Traefik to apply the route; persistent failure blocks acceptance.
 
-Require current-generation Ready, trusted TLS and unchanged issuer. From the allowed address, log in with the retained administrator in a fresh browser session. From an independent ordinary address, verify ordinary login and administration denial. Check restored realm/client/user IDs and agreed login behavior including MFA/OIDC/PKCE where configured. Check ClusterIP-only service exposure, no alternate Ingress/NodePort path and denied direct Pod/Service access from the independent client. Additional forged-forwarding and bypass probes belong to [maintainer qualification](DESIGN.md#replacement-migration-harness).
+From the allowed address, log in with the retained administrator in a fresh browser session. From an independent ordinary address, verify denied login and administration. Check retained realm/client/user IDs and agreed login behavior, including MFA, OIDC or PKCE where configured. Require ClusterIP-only exposure, no alternate ingress or NodePort path, and denied direct access to Pods and Services from the independent client. Additional bypass checks belong to [maintainer qualification](DESIGN.md#replacement-migration-harness).
 
 Inspect outbound isolation using native resources:
 
@@ -437,7 +431,7 @@ kubectl --context "$KUBE_CONTEXT" get ingress --all-namespaces -o wide
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods -l app.kubernetes.io/name=keycloak -o wide
 ```
 
-Check the Keycloak egress rules: only its own database on 5432, peers on 7800/57800 and cluster DNS on TCP/UDP 53 may be allowed. Check every other policy that selects these Pods; any broader egress grant blocks acceptance until its owner removes it. Use a known reachable production SMTP/LDAP/custom-listener endpoint from the installation's dependency inventory for an enforced-denial probe; choose its actual host/port once:
+Check Keycloak egress grants: only its PostgreSQL on 5432, peers on 7800/57800 and cluster DNS on TCP/UDP 53. Inspect every selecting policy; any broader grant blocks acceptance until its owner removes it. For the denial probe, select a known reachable production SMTP, LDAP or listener endpoint from the dependency inventory:
 
 ```bash
 export EFFECT_HOST=smtp.example.net EFFECT_PORT=587
@@ -450,7 +444,7 @@ if kubectl --context "$KUBE_CONTEXT" -n "$NS" exec "$KC_POD" -c keycloak -- \
 fi
 ```
 
-Confirm that the failure is timeout/denial, not absent shell tooling or failed DNS, and that this endpoint is reachable from the authorized independent client. Repeat for each distinct production effect path. No configured external effects means an empty dependency inventory, not permission to invent a test endpoint. This stock network-isolated profile does not support enabling SMTP/federation/custom outbound integrations: such a change requires a separately supported, scoped policy and qualification, not deletion of isolation at activation.
+Verify the failure is timeout or denial, not missing tooling or failed DNS. Check that the independent authorized client can reach the same endpoint. Repeat for each production effect path; use no invented endpoints if the inventory is empty. This profile does not support SMTP, federation or custom outbound integrations. Supporting those requires a separately scoped policy and qualification, not removal of isolation at activation.
 
 Create an authorized disposable user in a restored realm, reopen its details to verify a new write/read, then remove it. Produce a new complete point from the recovered application:
 
@@ -464,15 +458,11 @@ jq -e --arg previous "$EXPECTED_SNAPSHOT" \
   "$INSTALL_DIR/recovered-backup-result.json"
 ```
 
-Check the receipt for successful readback and target application/PVC identities distinct from the source. The target is now accepted under restricted access, with ordinary access closed and scheduled backups suspended. In a composed installation, pause here until the coordinator has accepted the dependent services; keep outbound isolation and source retirement enforced.
-
-Keep the selected snapshot, deployment/package/cluster bindings and protected-input references independently available.
+Verify receipt readback and target application/PVC identities distinct from the source. Keep the selected snapshot, target placement and package bindings, and protected-input references independently available. Acceptance here leaves ordinary access closed and schedules suspended. A composed installation pauses until the coordinator accepts dependent services; preserve outbound isolation and source retirement.
 
 #### 6. Open service
 
-After standalone acceptance or the coordinator's activation decision, open ordinary access and schedules. Keep stock outbound isolation; no production egress policy is removed by this step.
-
-Before opening ordinary access, confirm that source exclusion is still effective through the approved infrastructure/dependency controls and, where reachable, its native stopped state. If exclusion or service authority is unknown, stop here; no local flag, DNS answer or target status substitutes for that confirmation.
+Open ordinary access and schedules after standalone acceptance or the coordinator's activation decision. Keep outbound isolation. Reconfirm source exclusion through the approved infrastructure or dependency controls and, where reachable, actual source stop. If exclusion or service authority is unknown, stop. A local flag, DNS answer or target status is not proof.
 
 ```bash
 yq -i '
@@ -484,13 +474,13 @@ helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" \
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait keycloakapplication/keycloak --for=condition=Ready --timeout=10m
 ```
 
-Verify current-generation Ready, normal client access and the restored schedule. Retain the canonical target bindings, selected snapshot input and protected target inputs independently. JSON/API output files are disposable comparison inputs. Keep the source stopped until retention or destruction is authorized.
+Verify current-generation Ready, ordinary client access and the restored schedule. Keep the source stopped until authorized retention or disposal. Live state, not the disposable JSON/API output files, establishes which deployment is active.
 
 #### Interrupted cutover and a returning source
 
-After any lost acknowledgement, do not infer which generation is active from DNS or a local receipt. Re-enter each reachable deployment's directory with its approved context file and inspect the live CR UID, `spec.running`, replica intent, ingress, component Pods, native Jobs and PVC/PV bindings. Inspect authoritative DNS and actual allowed/denied HTTPS paths. Keep the old source stopped and its controller at zero.
+After a lost acknowledgement, keep the old source stopped and its controller at zero. Inspect each reachable deployment through its approved context: live CR UID, running and replica intent, ingress, Pods, native Jobs and PVC/PV bindings. Check authoritative DNS and actual allowed and denied HTTPS paths; neither DNS nor a local receipt identifies the authoritative deployment.
 
-If the shell was lost, select the already recorded target deployment, not a new placement. Derive its directory from the retained installation record:
+If you lost the shell, select the existing target key and derive its directory from `installation.yaml`. Do not register another placement:
 
 ```bash
 set -euo pipefail
@@ -510,9 +500,7 @@ fi
 cd "$TARGET_DIR"
 ```
 
-Wait for the next prompt before continuing. Select the existing approved target key, never a new placement. Read its package, resource and Secret bindings from the canonical installation record and inspect the actual native API. Source API access and old receipt files are not prerequisites for target inspection. If the selected point or authority cannot be established from retained inputs and native state, keep both generations isolated and resolve it before mutation.
-
-From the selected target, inspect the native release and live authority before any new state-changing command:
+At the next prompt, direnv loads the approved target. Read its package, resource and Secret bindings from the record, then inspect live state before mutation. Source API access and old receipts are not needed for this inspection:
 
 ```bash
 test "$INSTALL_DIR" = "$TARGET_DIR"
@@ -528,7 +516,7 @@ if [ -f "$INSTALL_DIR/recovery-result.json" ]; then
 fi
 ```
 
-If target production writes/effects cannot be excluded, treat it as potentially authoritative, keep the source retired and withdraw only the selected target's ingress while resolving state:
+If the target may have accepted production writes or produced external effects, treat it as potentially authoritative. Keep the source retired and withdraw only the selected target's ingress while resolving authority:
 
 ```bash
 test "$INSTALL_DIR" = "$TARGET_DIR"
@@ -537,11 +525,13 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" patch keycloakapplication/keycloak \
 kubectl --context "$KUBE_CONTEXT" -n "$NS" wait --for=delete ingress/keycloak --timeout=5m
 ```
 
-Resolve actual state with the responsible operator before reopening either generation. No DNS reversal, automatic fallback or restore replay resolves ambiguous writes.
+Resolve authority with the responsible operator before reopening either deployment. DNS reversal, automatic fallback and restore replay cannot reconcile ambiguous writes.
 
-When native inspection establishes the target's logical identity, storage ownership and independent volume, current-generation Ready, the selected reconstruction point and enforced source retirement, that target remains authoritative. If the reconstruction point or authority cannot be established, stop and resolve it. If its route is still restricted, resume [Open service](#6-open-service) with the same recorded package. If ordinary access is already enabled, verify actual ordinary HTTPS/application use and its backup schedule instead of replaying reconstruction or reverting to the source. A `pending-*`/failed Helm release is not a committed activation acknowledgement: keep its route withdrawn, retain the native release/CR/Job diagnostics and use the independent-target retry procedure when safe completion cannot be established. Do not edit Helm release Secrets or clear native execution markers.
+Require native evidence of the target identity, owned independent storage, current-generation Ready, the selected recovery point and continued source exclusion. If point or authority remains unclear, keep both deployments isolated. If the authoritative target is still restricted, return to [Open service](#6-open-service) with the recorded package. If already open, verify ordinary HTTPS use and the backup schedule without replaying recovery.
 
-Only for a still-registered, reachable returning source, select its existing deployment key as `SOURCE_DEPLOYMENT` (for example `export SOURCE_DEPLOYMENT=keycloak`). Activate or recover its approved cluster access through [Use supplied cluster access](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#use-supplied-cluster-access) and [Retrieve protected inputs](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#retrieve-protected-inputs), using its retained access mode. Then resolve the real kubeconfig from that activated source cluster scope, not from the retrieved authentication payload:
+A `pending-*` or failed Helm release does not acknowledge activation. Keep its route withdrawn and retain release, CR and Job diagnostics. If safe completion cannot be established, follow [independent-target retry](#failure-and-bounded-return-to-the-source). Do not edit Helm release Secrets or clear native execution markers.
+
+For a reachable returning source still registered in the installation, set `SOURCE_DEPLOYMENT` to its retained key. Restore approved access in the recorded mode: [public profile](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#optional-pass-backed-public-profiles) or [supplied kubeconfig](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#use-supplied-cluster-access). [Retrieve required protected inputs](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#retrieve-protected-inputs) as specified by that mode. Read the actual kubeconfig from the activated cluster scope, not the authentication payload:
 
 ```bash
 # Resolve only the registered source's approved bindings, then inspect its API.
@@ -559,7 +549,7 @@ SOURCE_CR_UID=$(kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$SOURCE_CON
   'select(.spec.identity == {instance:$instance,installation:$installation}) | .metadata.uid')
 ```
 
-Keep `SOURCE_CONTEXT` explicit in every source command and verify the API endpoint below before mutation. Public-profile access uses its encrypted ExecCredential through the existing exec binding; supplied-kubeconfig access keeps its existing mode. Neither path recreates a plaintext bootstrap kubeconfig. If the source binding is absent or native identity is ambiguous, stop and resolve approved access and authority rather than reconstructing them from DNS.
+Use an explicit `SOURCE_CONTEXT` and check the API and CR identity before mutation. Keep the existing public-profile ExecCredential or supplied-kubeconfig binding; do not recreate a plaintext bootstrap kubeconfig. If the binding is absent or native identity is unclear, stop and resolve access and authority rather than inferring them from DNS.
 
 Re-retire a reachable returning source through its recorded context, without starting its controller or database:
 
@@ -571,15 +561,15 @@ kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$SOURCE_CONTEXT" -n "$SOURC
 kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$SOURCE_CONTEXT" -n "$SOURCE_NAMESPACE" get pods,jobs,ingresses
 ```
 
-Confirm retained whole-stop intent and actual component/worker termination. If source execution or effects are observed, isolate its production dependencies and stop target activation until authority is resolved. If source access is unavailable, use independent isolation controls.
+Verify persisted stop intent and actual component and worker termination. If source execution or effects are observed, isolate its production dependencies and withhold activation until authority is resolved. Without source access, use independent isolation controls.
 
 #### Failure and bounded return to the source
 
-On failed or ambiguous native work, keep the target isolated and retain diagnostics. Correct inputs and repeat on another independent empty target; do not replay the failed target. See [troubleshooting](README.md#troubleshooting-and-operations).
+If native work failed or its outcome is ambiguous, keep the target isolated, [retain diagnostics](README.md#troubleshooting-and-operations), correct inputs and retry on another independent empty target. Do not replay the failed target.
 
-Return to the source only if its state remains untouched and the target produced no consequential production writes or external effects. Otherwise establish authoritative state and reconcile it; DNS reversal or Helm rollback cannot merge writes.
+Return to the source only with authorization, untouched source state and no consequential production writes or external effects on the target. Otherwise establish authority and reconcile the state; DNS reversal and Helm rollback cannot merge writes.
 
-For an authorized return, with the target still selected:
+For an authorized return, keep the target selected and stop it first:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" patch keycloakapplication/keycloak \
@@ -598,7 +588,7 @@ SOURCE_SERVICE_CONFIGURATION="$SOURCE_SERVICE_CONFIGURATION" SOURCE_INSTANCE="$S
   '.services[strenv(SOURCE_INSTANCE)] = env(SOURCE_SERVICE_CONFIGURATION)' "$VALUES"
 ```
 
-Explicitly enter the retained source deployment directory, not the example default deployment:
+Enter the retained source deployment directory:
 
 ```bash
 cd "$SOURCE_DIR"
@@ -617,7 +607,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" wait keycloakapplication/keycloak --f
 
 Return the hostname to the source ingress address if different. Verify trusted TLS, current-generation Ready and useful behavior under restriction before reopening access and schedules. A lost source without independent access is not a fallback.
 
-After that restricted acceptance and authorization to reopen the source, explicitly restore the source's original access and backup settings captured before withdrawal. An unchanged Helm reapplication does not undo these direct CR edits:
+After restricted acceptance and authorization to reopen, restore the original access and backup settings captured before withdrawal. Unchanged Helm values do not undo direct CR edits:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" patch keycloakapplication/keycloak \

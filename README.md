@@ -1,27 +1,25 @@
 # Bartlized Keycloak
 
-Keycloak over HTTPS with its own PostgreSQL database. The package initializes empty state, reconstructs from a configured backup and performs supported native migrations.
+Run Keycloak over HTTPS with a dedicated PostgreSQL database.
 
-This procedure requires `keycloak.bartl.sh/v1alpha2` and a chart that consumes a supplied TLS Secret. Resolve the latest stable chart once and retain its exact version for operation and resumption. The acquisition checks below reject an incompatible interface. [Release records](https://github.com/bartlapp/bartl-keycloak/releases) identify version-specific qualification and limits.
+| What you need to do                                             | Start here                                                                                           |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Create a new instance                                           | [Prerequisites](#prerequisites), then [Install a new deployment](#install-a-new-deployment)          |
+| Operate an installed instance with its existing data            | [Resume an existing deployment](#resume-an-existing-deployment)                                      |
+| Configure or run a backup                                       | [Enable backups and trigger one now](#enable-backups-and-trigger-one-now)                            |
+| Recover after loss, replace a deployment or upgrade the package | [Recovery and replacement](RECOVERY.md)                                                              |
+| Investigate a failure or remove a deployment                    | [Troubleshooting](#troubleshooting-and-operations) or [Removal](#removal)                            |
+| Look up settings or understand the implementation               | [Helm inputs and connections](#helm-inputs-and-connections) or [Design and qualification](DESIGN.md) |
 
-- [Prerequisites](#prerequisites)
-- [Install a new deployment](#install-a-new-deployment)
-- [Resume and operate an existing deployment](#resume-an-existing-deployment)
-- [Enable backups and trigger one now](#enable-backups-and-trigger-one-now)
-- [Recover or replace a deployment](RECOVERY.md)
-- [Troubleshooting](#troubleshooting-and-operations)
-- [Remove a deployment](#removal)
-- [Input reference](#helm-inputs-and-connections)
+Use the procedure matching your exact chart version. [Release records](https://github.com/bartlapp/bartl-keycloak/releases) identify qualified versions and their limits.
 
 ## Prerequisites
 
-Use workstation Bash with the [operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#check-the-workstation). Run the commands on the workstation unless a step names another location.
+Use direnv-hooked Bash on the workstation. Run the [operator tool checks](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#check-the-workstation) before continuing. Commands run on the workstation unless stated otherwise.
 
-Start with a cluster prepared through the [K3s base installation](https://github.com/bartlapp/base-k3s/blob/main/README.md), or prepare [supplied access to a compatible cluster](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#use-supplied-cluster-access).
+Prepare cluster access through [K3s Base](https://github.com/bartlapp/base-k3s/blob/main/README.md) or [Use supplied cluster access](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#use-supplied-cluster-access). A supplied cluster needs a default persistent StorageClass, Traefik and its Middleware CRD, preserved client source addresses and enforced NetworkPolicy.
 
-The supplied cluster must provide a default persistent StorageClass, Traefik with its Middleware CRD, preserved client source addresses and enforced NetworkPolicy. Prepare the configured Kubernetes TLS Secret before installation, through separate certificate issuance or a supplied certificate and key as described below. Supplied certificates do not require cert-manager. Ensure capacity for the configured database volume, an equally sized capture volume and application/worker resources before installation. Recovery also requires the [target isolation prerequisites](RECOVERY.md#3-prepare-independent-target-access-storage-and-credentials).
-
-For backup, supply a compatible HTTPS Restic repository and its protected inputs.
+Allow capacity for the database volume, an equally sized backup capture volume and the application and workers. Installation needs a [TLS Secret](#prepare-tls) in the deployment namespace before the controller starts. Backup needs an [initialized HTTPS Restic repository and its protected inputs](#external-backup-inputs). Recovery has additional [target prerequisites](RECOVERY.md#3-prepare-independent-target-access-storage-and-credentials).
 
 ## Select cluster access
 
@@ -39,7 +37,7 @@ kubectl --context "$KUBE_CONTEXT" get nodes
 
 ## Install a new deployment
 
-For a new instance in a new namespace, [select cluster access](#select-cluster-access), then follow this path. For an existing instance, [resume](#resume-an-existing-deployment) or [recover](#recover-or-replace-a-deployment) instead.
+Follow this path for a new logical instance in an empty namespace. [Select cluster access](#select-cluster-access) first. If the deployment already exists, [resume it](#resume-an-existing-deployment). If you need its data on a fresh target, [recover it](#recover-or-replace-a-deployment).
 
 ```bash
 set -euo pipefail
@@ -48,7 +46,7 @@ umask 077
 
 ### Obtain the release
 
-Acquire the latest stable chart, or supply a verified qualification candidate through `CHART_ARCHIVE`. Keep the resolved version for this installation.
+Acquire the latest stable chart once, or set `CHART_ARCHIVE` to a verified qualification candidate. The checks require `keycloak.bartl.sh/v1alpha2` and a chart that uses a supplied TLS Secret. Record the exact version in the next step.
 
 ```bash
 mkdir -p "$WORK_DIR/packages"
@@ -67,13 +65,11 @@ export PACKAGE_VERSION
 PACKAGE_VERSION=$(helm show chart "$CHART_STAGE/bartl-keycloak" | yq -er '.version')
 ```
 
-After choosing the package key below, move the chart into its version-specific cache.
-
 ### Configure the installation
 
-Choose unused deployment and instance keys and a new namespace. Reuse a package key only when its recorded chart and version match the acquired artifact; otherwise choose an unused package key. `INSTANCE` identifies the logical Keycloak service; `DEPLOYMENT` identifies this placement. The supported Helm release name is `keycloak`, one per namespace.
+Choose unused keys for the logical service (`INSTANCE`) and its placement (`DEPLOYMENT`), and an unused namespace. Reuse a package key only if its recorded chart and version match. Use Helm release `keycloak`, once per namespace.
 
-The block records the choices and enters the deployment directory before direnv reloads. A different deployment key uses a nested replacement directory.
+The block records the choices, caches the chart and enters the deployment directory. When `DEPLOYMENT` differs from `INSTANCE`, the directory is nested under the instance.
 
 ```bash
 {
@@ -119,9 +115,9 @@ cd "$DEPLOYMENT_DIR"
 }
 ```
 
-Wait for the next shell prompt: direnv loads the deployment, including `INSTALL_DIR` and the normalized chart root `CHART`.
+Wait for the next prompt so direnv loads `INSTALL_DIR` and the cached chart path `CHART`.
 
-Set hostname, storage, ingress TLS Secret or backup schedule/time-zone overrides under the newly created `services.<instance>` entry; see the [input reference](#helm-inputs-and-connections). Select backup later through either [external backup inputs](#external-backup-inputs) branch. The default hostname is `login.<dns.root>`. Derive the hostname and credential names from the selected chart:
+Set any hostname, storage, TLS Secret or backup schedule/time-zone overrides under `services.<instance>` using the [input reference](#helm-inputs-and-connections). The default hostname is `login.<dns.root>`. Render the connection details from the chart:
 
 ```bash
 helm template "$RELEASE" "$CHART" --namespace "$NS" -f "$VALUES" \
@@ -133,7 +129,7 @@ TLS_SECRET=$(yq -er '.credentials.bindings[strenv(INSTANCE)].tls.secretName' "$I
 INGRESS_NAMESPACE=$(yq -er '.services[strenv(INSTANCE)].endpoints.https.controllerNamespace' "$INSTALL_DIR/connections.yaml")
 ```
 
-Supply credentials under `INSTALL_DIR` at the paths below; `installation.yaml` is the values file. Test certificates using a private or staging CA need isolated trust supplied to every test client; never disable TLS verification or change ordinary workstation trust.
+The steps below use `INSTALL_DIR` for credential files. Test certificates signed by a private or staging CA need isolated trust on every test client. Do not disable TLS verification or change ordinary workstation trust.
 
 ### Prepare DNS
 
@@ -148,7 +144,7 @@ printf '%s -> %s\n' "$KC_HOST" "$INGRESS_IPV4"
 
 Point `KC_HOST` to `INGRESS_IPV4` at the authorized DNS provider. Reuse a matching record and resolve any conflicting AAAA record. This application route is independent of DNS-01 certificate issuance.
 
-For hosting.de, set `DNS_HOST="$KC_HOST"` and `DNS_IPV4="$INGRESS_IPV4"` in this shell and follow Base's [initial service-DNS procedure](https://github.com/bartlapp/base-k3s/blob/main/README.md#prepare-service-dns), including publication verification. Reuse the authorized zone and separate operator credential; return here to the provider-independent authoritative check and source-binding retention below. The following deSEC blocks apply only when deSEC is selected.
+For hosting.de, set `DNS_HOST="$KC_HOST"` and `DNS_IPV4="$INGRESS_IPV4"` in this shell. Use the existing authorized zone and separate operator credential in Base's [initial service-DNS procedure](https://github.com/bartlapp/base-k3s/blob/main/README.md#prepare-service-dns). After its publication check, skip the deSEC blocks and continue with the authoritative check below.
 
 For deSEC, supply `DESEC_TOKEN` and select the zone. Inspect its current records:
 
@@ -179,7 +175,7 @@ for resolver in ns1.desec.io ns2.desec.org; do
 done
 ```
 
-Verify the A address and TTL directly at every authority before retaining the source assignment. The block rejects absent, multiple, aliased, wrong-address or non-authoritative answers and disagreement between authorities; it preserves provider and ownership fields.
+Before retaining the source assignment, require every authority to return exactly one direct A record with the intended address and the same positive TTL. The block preserves provider and ownership fields.
 
 ```bash
 dig "$KC_HOST" A +trace
@@ -222,11 +218,11 @@ dig @8.8.8.8 +short "$KC_HOST" A
 )
 ```
 
-Recovery uses this verified source binding for its DNS ownership check. On failure, inspect the record and authorities before continuing.
+Recovery uses this retained assignment to check DNS ownership. If verification fails, resolve the discrepancy before continuing.
 
 ### Prepare the installation files
 
-For a new instance, prepare deterministic names separately from passwords. Do not regenerate credentials after partial creation. Supplied credentials keep their actual values.
+Create the non-secret metadata first. Keep supplied values where applicable; after an interruption, reuse retained credentials.
 
 ```bash
 mkdir -p "$INSTALL_DIR/credentials/database" "$INSTALL_DIR/credentials/database-admin" \
@@ -242,9 +238,9 @@ mkdir -p "$INSTALL_DIR/credentials/database" "$INSTALL_DIR/credentials/database-
 
 #### Retain deployment passwords
 
-The complete new-deployment password set is `database`, `database-admin` and `bootstrap`. Recovery uses only `database` and `database-admin`; the recovered realm retains its administrator and OIDC client secrets. Usernames and database names are deterministic or supplied metadata, not random secrets.
+First installation needs `database`, `database-admin` and `bootstrap` passwords. [Recovery](RECOVERY.md#3-prepare-independent-target-access-storage-and-credentials) needs only the two database passwords.
 
-For pass-backed operation, select one role at a time; repeat this block and its handoff for every required role before creating Kubernetes Secrets. Resolve its retained binding by deployment owner and working-file destination. For a new binding, choose an unused short input ID when prompted; input IDs need not contain the deployment name. The initial pass path below is a suggestion, not a resumption lookup:
+For pass-backed operation, select one role at a time and complete its handoff before creating Secrets. Look up the retained binding by deployment owner and file destination. For a new binding, choose an unused short ID; it need not contain the deployment key. The pass path in the block is a suggestion for new bindings only.
 
 ```bash
 set +x
@@ -273,11 +269,11 @@ fi
 SECRET_FORMAT=hex
 ```
 
-With these six `INPUT_*` variables already selected, follow [Retain a protected input](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#retain-a-protected-input), skipping its generic selection prompts. Validate and retain the binding before generating or importing. For a genuinely new password run its [Generate a genuinely new secret](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#generate-a-genuinely-new-secret) block. For an existing supplied password file, use [Import an existing protected file](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#import-an-existing-protected-file) instead. If custody already exists, never regenerate: retrieve the retained value.
+With the six `INPUT_*` variables set, follow [Retain a protected input](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#retain-a-protected-input), skipping its generic selection prompts. Validate and retain the binding before using [Generate a genuinely new secret](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#generate-a-genuinely-new-secret) or, for a supplied file, [Import an existing protected file](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#import-an-existing-protected-file). If custody already exists, never regenerate: retrieve the retained value.
 
-After exact encrypted readback, [retrieve the selected protected input](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#retrieve-protected-inputs) with `REQUIRED_INPUTS=("$INPUT_ID")` and `INPUT="$INPUT_ID"`. This creates or verifies `INPUT_FILE` as a runtime copy. Return here, select the next required role, and repeat. Keep every encrypted entry and binding independently available before continuing.
+After exact encrypted readback, [retrieve the selected protected input](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#retrieve-protected-inputs) with `REQUIRED_INPUTS=("$INPUT_ID")` and `INPUT="$INPUT_ID"`. This creates or verifies `INPUT_FILE`. Return here and repeat for each required role. Keep the encrypted entries and their bindings independently available.
 
-For standalone operation without `pass`, supply independently retained passwords at the same paths, or generate genuinely new ones with native tools below. Set the roles to only `database database-admin` for recovery. Existing password files are never overwritten; retain and verify independently retrievable copies before use:
+Without `pass`, supply independently retained passwords at the same paths or use this block for genuinely new passwords only. Set the loop to `database database-admin` for recovery. The block refuses existing files; retain and verify independently retrievable copies before use.
 
 ```bash
 set +x
@@ -295,15 +291,15 @@ for CREDENTIAL_ROLE in database database-admin bootstrap; do
 done
 ```
 
-Kubernetes Secrets and these protected working files are runtime copies, not independent custody. On interruption, retrieve retained passwords rather than generating replacements. Keep bootstrap administrator access independently until a working replacement administrator is retained and verified. For password rotation, retain a separately bound new credential first, use the native PostgreSQL or Keycloak rotation procedure, verify access, then deliberately update runtime copies and bindings; do not overwrite or delete the acquired previous credential before the rollback and retention decision.
+Secrets in Kubernetes and local working files are runtime copies, not independent custody. Keep bootstrap access until you have retained and verified a working replacement administrator. To rotate a password, retain a separately bound new credential first, use native PostgreSQL or Keycloak rotation, verify access, then update working copies and bindings. Keep the previous credential until the rollback and retention decision.
 
 #### External backup inputs
 
-Without a repository or resolved binding, backup is disabled. If none is selected, continue at [Install and inspect](#install-and-inspect).
+If you do not want backups, leave the repository unconfigured and continue at [Install and inspect](#install-and-inspect).
 
-For backup, supply a per-instance initialized HTTPS Restic repository meeting the [backup boundary](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#portable-recovery-artifact-and-storage-boundary). For a fresh instance it must contain no Keycloak history matching this installation and instance. An untagged synthetic endpoint-verification point does not match. Existing matching application history belongs in recovery, with independently retained operator access.
+Use an initialized, per-instance HTTPS Restic repository that meets the [backup boundary](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#portable-recovery-artifact-and-storage-boundary). For first installation it must contain no backup matching this installation and instance. An untagged synthetic verification point does not match; matching Keycloak history belongs in [recovery](RECOVERY.md).
 
-Choose one repository source below. Backup-service provisioning is separate; never combine a direct URL with a composed endpoint binding.
+Choose a direct URL or a composed endpoint, never both. This step does not provision the backup service.
 
 ##### Select an external repository
 
@@ -316,7 +312,7 @@ yq -i '.services[strenv(INSTANCE)].backup.repository = strenv(REPOSITORY)' "$VAL
 
 ##### Select a composed Restic repository
 
-Instead of the direct URL block, select an existing Restic deployment with an admitted dedicated repository. Operate the provider through the version-bound README matching its recorded package version; its [release records](https://github.com/bartlapp/bartl-restic/releases) identify the artifacts. Choose the deployment and repository once; derive the current declaration path from the retained placement, including nested replacement deployments:
+Select an existing Restic deployment with an admitted repository for this instance. Use the README matching the provider's recorded version; its [release records](https://github.com/bartlapp/bartl-restic/releases) identify the artifacts. Choose the deployment and repository, then derive the declaration path from the retained placement:
 
 ```bash
 export RESTIC_DEPLOYMENT="${RESTIC_DEPLOYMENT:-restic}"
@@ -332,7 +328,7 @@ RESTIC_CONNECTIONS="$RESTIC_DIR/restic-connections.yaml"
 printf 'cd %q\n' "$RESTIC_DIR"
 ```
 
-Keep this consumer shell open. In a separate direnv-hooked Bash terminal, run the printed `cd` command and wait for the next prompt to load the selected Restic deployment. Follow its [Prepare chart-backed operations](https://github.com/bartlapp/bartl-restic/blob/main/README.md#prepare-chart-backed-operations) procedure in the matching version-bound README. This refreshes the declaration at `RESTIC_CONNECTIONS` without reinstalling Restic. Return to this unchanged consumer shell only after preparation succeeds:
+Keep this Keycloak shell open. In a separate direnv-hooked Bash terminal, run the printed `cd` command and wait for the next prompt. Follow [Prepare chart-backed operations](https://github.com/bartlapp/bartl-restic/blob/main/README.md#prepare-chart-backed-operations) in the matching Restic README to refresh `RESTIC_CONNECTIONS` without reinstalling Restic. Return to this shell when that succeeds:
 
 ```bash
 BACKUP_REPOSITORY=$(yq -er '.backup.providers[strenv(RESTIC_INSTANCE)].repositories[strenv(REPOSITORY_NAME)].repository' "$RESTIC_CONNECTIONS")
@@ -342,11 +338,11 @@ yq -i '.services[strenv(INSTANCE)].backup.endpoint = strenv(RESTIC_INSTANCE) |
   .resolved.backup.bindings[strenv(INSTANCE)].repository = strenv(BACKUP_REPOSITORY)' "$VALUES"
 ```
 
-Declarations select the destination; they do not create a repository or prove protection. Refresh the matching resolved destination when provider choices change. This preserves existing binding enablement and explicit `readerSecret`/`writerSecret` selections; when changing repositories, deliberately rebind their access and supply the matching scoped credentials.
+Refresh this binding when the provider selection changes. The block preserves enablement and explicit Secret references; for a different repository, rebind access and supply its credentials. A declaration does not create or protect a repository.
 
 ##### Supply repository credentials
 
-For Bartlized Restic, keep this consumer terminal at this checkpoint. In a separate terminal [resume the selected Restic deployment](https://github.com/bartlapp/bartl-restic/blob/main/README.md#resume-an-existing-deployment), then follow [Connect an application](https://github.com/bartlapp/bartl-restic/blob/main/README.md#connect-an-application) in its matching version-bound README. Select this consumer's `DEPLOYMENT` as `CONSUMER_DEPLOYMENT` and the selected repository as `REPOSITORY`. Return here after its scoped handoff; do not generate replacement credentials or run `restic init`. Compatible external credentials can be supplied directly.
+For Bartlized Restic, keep this shell open. In a separate terminal follow [Connect an application](https://github.com/bartlapp/bartl-restic/blob/main/README.md#connect-an-application) in the matching Restic README, starting with its linked resume and chart steps. Set `CONSUMER_DEPLOYMENT` to this `DEPLOYMENT` and `REPOSITORY` to the selected repository name. Return here after the files are in place. Do not generate replacement credentials or run `restic init`. For a compatible external repository, supply the files directly.
 
 Supply one `repository/` directory under `INSTALL_DIR`, containing:
 
@@ -357,11 +353,9 @@ Supply one `repository/` directory under `INSTALL_DIR`, containing:
 | `restPassword` | That user's transport password, independent of the encryption password                                                              |
 | `ca.crt`       | The repository's private CA certificate, only when needed                                                                           |
 
-Use the same append-only transport credential for backup and recovery. The `backup.readerSecret` and `backup.writerSecret` fields bind operations, not different permission roles; both default to `keycloak-backup`. Explicit Secret bindings remain supported; the procedure creates each distinct named Secret from the same input directory. Compatible external append-only endpoints are supported. Keep destructive maintenance access separate from application credentials. Use native locking, never `--no-lock` or automatic unlock.
+Use one append-only transport credential for capture and recovery. The [backup Secret references](#helm-inputs-and-connections) bind operations, not permission roles. Create each distinct referenced Secret from the same directory. Keep destructive maintenance access separate. Use native locking, never `--no-lock` or automatic unlock.
 
-Retain history, keys and access outside the covered failure domain. Provider-loss recovery requires independently usable secondary history. Allocate space for a complete native dump plus Restic working data.
-
-When local application state is absent, the package consults the configured repository. Lookup or integrity errors stop startup; they do not authorize fresh initialization. Existing state starts without backup access.
+Retain history, keys and access outside the covered failure domain. Provider loss needs an independently usable secondary. Allow space for a complete native dump plus Restic workspace.
 
 ### Install and inspect
 
@@ -392,13 +386,13 @@ done
 
 ### Prepare TLS
 
-The namespace now exists. Keep `KUBE_CONTEXT`, `NS` and the rendered `TLS_SECRET` in the workstation shell and set the certificate hostname:
+With the namespace created, keep `KUBE_CONTEXT`, `NS` and the rendered `TLS_SECRET` in this shell. Set the certificate hostname:
 
 ```bash
 TLS_HOST="$KC_HOST"
 ```
 
-For automated issuance, follow [Prepare DNS-01 issuance](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#prepare-dns-01-issuance) once per cluster, then [Prepare an application certificate](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#prepare-an-application-certificate) with these inputs. It creates a Certificate named `TLS_SECRET` in `NS`, uses ClusterIssuer `letsencrypt-dns01`, and waits for the Secret to be ready before continuing here. Application ingress may remain disabled; no A-record cutover is required for issuance.
+For automated issuance, follow [Prepare DNS-01 issuance](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#prepare-dns-01-issuance) once per cluster, then [Prepare an application certificate](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#prepare-an-application-certificate) with these inputs. Return here once the Secret is ready. DNS-01 needs neither application ingress nor an A-record cutover.
 
 Alternatively, supply a certificate chain covering `TLS_HOST` and its private key, without cert-manager:
 
@@ -407,11 +401,11 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" create secret tls "$TLS_SECRET" \
   --cert="$INSTALL_DIR/tls/tls.crt" --key="$INSTALL_DIR/tls/tls.key"
 ```
 
-Both paths supply the same Secret; there is no chart issuance setting. Continue only after it exists. Traefik adopts subsequent Secret updates.
+Continue only when the configured Secret exists. The chart does not issue certificates; Traefik adopts updates to the Secret.
 
 ### Select initial runtime intent before controller execution
 
-Fresh installations default to running with one Keycloak replica. Select those choices explicitly here; for an initially stopped installation choose `INITIAL_RUNNING=false`. Install only the candidate CRD before creating the application. If an existing CRD does not serve the candidate's API/storage semantics, use a new target cluster; do not replace a predecessor's CRD or convert its objects.
+Select initial running state and Keycloak replicas explicitly. The example uses the defaults; for an initially stopped installation set `INITIAL_RUNNING=false`. Prepare the candidate CRD before creating the application. If a shared CRD is incompatible, use a new cluster rather than replacing it or converting predecessor objects.
 
 ```bash
 export INITIAL_RUNNING=true INITIAL_REPLICAS=1
@@ -432,7 +426,7 @@ helm template "$RELEASE" "$CHART" --namespace "$NS" -f "$VALUES" \
   kubectl --context "$KUBE_CONTEXT" create -f -
 ```
 
-`kubectl create` rejects an occupied target; never replace it with apply. The static Helm manifest omits both runtime fields, and Helm's ownership metadata permits installing the static release without resetting the selected intent. Check the installed CRD against the target chart and every remaining controller, not merely the version name. A failed API lookup is not evidence of CRD absence: if the `create` fails, resolve that error before proceeding.
+Check shared CRD compatibility with the target chart and every remaining controller, not just the version name. A failed lookup does not prove absence; resolve any failed `create` before continuing. Use `kubectl create`, not apply, to refuse an occupied target.
 
 Install the chart without rewriting the precreated runtime intent:
 
@@ -451,7 +445,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o y
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get deployments,statefulsets,pods
 ```
 
-The package performs initialization, reconstruction and native migration internally. Do not run restore, realm import or migration commands by hand. Helm waits for controller infrastructure. A deliberately stopped initial installation executes no application work; confirm no component/worker Pods, retain inputs and continue at native start when authorized. HTTPS acceptance below applies after enabled positive-replica intent reaches current-generation Ready. For a failed readiness check, inspect:
+The package initializes empty state, restores when applicable and performs supported native migration. Do not run restore, realm import or migration commands by hand. With no existing state, failed backup lookup or integrity verification stops startup rather than allowing initialization. For an initially stopped deployment, confirm that no component or worker Pods run, [retain its inputs](#retain-operating-and-recovery-inputs), and [start it](#persistently-stop-and-start-keycloak) when authorized. Verify HTTPS only with positive replicas and current-generation Ready. If readiness fails, inspect:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" logs deployment/keycloak -c keycloak --tail=80
@@ -468,15 +462,13 @@ cat "$INSTALL_DIR/credentials/bootstrap/username"; printf '\n'
 cat "$INSTALL_DIR/credentials/bootstrap/password"; printf '\n'
 ```
 
-Sign in through the HTTPS hostname in a fresh browser session with the bootstrap account and verify the administration console. This completes acceptance of an empty instance. For realms, MFA or clients you have configured, verify their agreed login and redirect/token behavior too; the advertised realm and issuer do not create a realm or client.
+In a fresh browser session, sign in at the HTTPS hostname with the bootstrap account and verify the administration console. For configured realms, MFA or clients, also verify the agreed login and redirect or token behavior.
 
 ### Retain operating and recovery inputs
 
-Retain the installation record and protected credentials independently, together with backup history and its encryption key when backup is selected. The record identifies the package used; charts and images remain available from the registry.
+Keep the installation record, exact package artifacts and protected inputs independently obtainable. If you use backup, retain its history and encryption key outside the covered failure domain.
 
-Retain administrator access to the backed-up realm, including required MFA recovery material, for browser acceptance and subsequent administration. Initially this may be the bootstrap account; update the retained access when accounts or credentials change. Fresh bootstrap credentials cannot administer restored state.
-
-Administrator access is for browser acceptance, not a controller restore input.
+Keep working administrator access to the backed-up realm, including any required MFA recovery material, for post-recovery login and administration. Update it when accounts or credentials change. New bootstrap passwords cannot administer restored state.
 
 ## Resume an existing deployment
 
@@ -486,9 +478,7 @@ Enter the actual deployment directory. For the ordinary example:
 cd "${WORK_DIR_ROOT:-$HOME/bartl}/acme/acme-installation/clusters/cluster-1/applications/keycloak"
 ```
 
-For a nested replacement, enter its `applications/<instance>/deployments/<deployment>` directory instead. Wait for the next shell prompt: direnv loads cluster access and the recorded deployment/package through its approved deployment context file (`.envrc`). Do not select a deployment by exporting its key.
-
-Continue at the next prompt:
+For a nested replacement, use `applications/<instance>/deployments/<deployment>`. At the next prompt, direnv loads cluster access and the recorded deployment and package from the approved `.envrc`. Select by directory, not by exporting the deployment key. Inspect the live application:
 
 ```bash
 set -euo pipefail
@@ -496,13 +486,11 @@ umask 077
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o yaml
 ```
 
-Context selection is complete. Status inspection, native restart and capture through an installed backup CronJob need no chart download or connection rendering. Continue directly with the selected operation.
+Routine operations need no chart download or connection rendering. Existing state starts without backup access. If the deployment is missing, do not treat that as permission to initialize; use [recovery](RECOVERY.md) for a lost deployment.
 
 ### Prepare the recorded chart for Helm operations
 
-Starting condition: the deployment is selected through [Resume an existing deployment](#resume-an-existing-deployment). Use this preparation for deliberate static configuration changes and backup setup, never ordinary stop/start/scale/status, component restart or uninstall.
-
-Acquire the recorded chart only if its cache is absent, then render connections. For a supplied candidate, set `CHART_ARCHIVE` to its checksum-verified retained archive; its version must match the recorded selection. Otherwise pull that recorded version from the registry. The cache becomes visible only after complete extraction:
+After [resuming the deployment](#resume-an-existing-deployment), use this step for static changes and backup setup. Fetch only the recorded version and only if the cache is absent. If using a retained candidate archive, verify its checksum and set `CHART_ARCHIVE`; its version must match the record. Then render connections.
 
 ```bash
 set -euo pipefail
@@ -528,11 +516,9 @@ TLS_SECRET=$(yq -er '.credentials.bindings[strenv(INSTANCE)].tls.secretName' "$I
 INGRESS_NAMESPACE=$(yq -er '.services[strenv(INSTANCE)].endpoints.https.controllerNamespace' "$INSTALL_DIR/connections.yaml")
 ```
 
-Continue with the selected operation.
-
 ### Apply changes to a running deployment
 
-This is same-release static configuration, not a package upgrade. [Resume the deployment](#resume-an-existing-deployment), edit only static fields, then [prepare its recorded chart](#prepare-the-recorded-chart-for-helm-operations). The chart omits runtime intent; an intentional stop and selected replica count remain owned by the CR.
+[Resume the deployment](#resume-an-existing-deployment), edit only static fields, then [prepare its recorded chart](#prepare-the-recorded-chart-for-helm-operations). This applies same-release settings without changing live running or replica intent. For a package upgrade, use [replacement](RECOVERY.md), not this command.
 
 ```bash
 helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" \
@@ -540,13 +526,13 @@ helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" \
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o yaml
 ```
 
-For enabled serving intent, require current-generation Ready and useful behavior. For intentional whole-application stop, require current-generation Stopped instead. Do not wait for Ready on a stopped application. Package changes use [replacement](RECOVERY.md), never in-place upgrade.
+For serving intent, verify current-generation Ready and useful behavior. For whole-application stop, verify current-generation Stopped, not Ready.
 
-Helm patches static changes and removals against its previous manifest; unchanged values do not undo direct CR edits. Restore temporary recovery edits through their explicit return path and exclude concurrent configuration changes during recovery.
+An unchanged Helm configuration does not undo direct CR edits. Use the [explicit return procedure](RECOVERY.md#failure-and-bounded-return-to-the-source) to restore temporary source edits after an authorized return. Exclude concurrent configuration changes during recovery.
 
 ### Restart Keycloak
 
-[Resume the deployment](#resume-an-existing-deployment) to select its context, then restart the existing workload without downloading a chart:
+[Resume the deployment](#resume-an-existing-deployment) and restart the existing Keycloak workload:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" rollout restart deployment/keycloak
@@ -557,7 +543,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o j
     any(.status.conditions[]; .type == "Ready" and .status == "True" and .observedGeneration == $g)'
 ```
 
-Verify a fresh login and existing realms, clients and users. Normal restart uses existing database state without backup access or session reset.
+Verify a fresh login and retained realms, clients and users. Restart does not reset sessions.
 
 ### Restart PostgreSQL independently
 
@@ -576,11 +562,11 @@ else
 fi
 ```
 
-Do not restart Keycloak or the controller as part of this operation. Verify login and retained state after native database reconnection. A rollout restart while stopped only changes the template; it must not create Pods or change `spec.running`.
+Do not also restart Keycloak or its controller. If Keycloak has replicas, verify login and retained data after reconnection; at zero replicas verify that no Keycloak Pods start. A rollout restart while whole-stopped changes only the template and must not start Pods or change `spec.running`.
 
 ### Persistently stop and start Keycloak
 
-[Resume the deployment](#resume-an-existing-deployment); no chart or local values changes are needed. Stop the **whole application**, preserving its selected replica count:
+[Resume the deployment](#resume-an-existing-deployment). Stop Keycloak, its database and owned background work without changing the replica count:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" patch keycloakapplication/keycloak \
@@ -600,7 +586,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" patch keycloakapplication/keycloak \
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o yaml
 ```
 
-For a positive replica count, wait for current-generation Ready and verify login/retained data. With zero replicas, PostgreSQL starts but Keycloak stays at zero. Running intent does not clear a failed or ambiguous transition.
+With positive replicas, wait for current-generation Ready and verify login and retained data. At zero replicas, PostgreSQL starts but Keycloak stays at zero. Starting does not clear a failed or ambiguous transition.
 
 ### Scale only Keycloak
 
@@ -611,7 +597,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get keycloakapplication/keycloak -o y
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pods,jobs
 ```
 
-When `spec.running` remains true, verify zero Keycloak processes and ready PostgreSQL. This is not whole-application Stopped; it permits database capture after native work has drained. Restore a selected count with `kubectl scale keycloakapplication/keycloak --replicas=1`, then wait for Ready and verify login. Scaling while whole-application stopped changes the retained count but cannot start any component. Scaling the generated Deployment is not durable intent.
+With `spec.running: true`, verify zero Keycloak processes and ready PostgreSQL. This is not whole-application Stopped; after work drains, it permits capture. Set the desired count on the CR, for example `kubectl scale keycloakapplication/keycloak --replicas=1`, not on the generated Deployment. For a positive count on an enabled application, wait for Ready and verify login. While stopped, scaling changes the retained count without starting any component.
 
 ## Enable backups and trigger one now
 
@@ -639,7 +625,7 @@ for name in $(yq -er '.credentials.bindings[strenv(INSTANCE)] | [.backupReader.s
 done
 ```
 
-Retain operator access to the backed-up realm independently for post-recovery acceptance. It is not required by the automatic restore/start procedure. Apply the new backup configuration without changing run or routing intent:
+[Retain operating and recovery inputs](#retain-operating-and-recovery-inputs), then apply the backup configuration without changing runtime or routing intent:
 
 ```bash
 helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" \
@@ -648,7 +634,7 @@ helm upgrade "$RELEASE" "$CHART" --kube-context "$KUBE_CONTEXT" -n "$NS" \
 
 ### Capture a backup
 
-[Resume the deployment](#resume-an-existing-deployment) if it is not already selected. With its backup CronJob installed, run these native commands; do not perform chart preparation:
+[Resume the deployment](#resume-an-existing-deployment) if needed. With PostgreSQL running and the backup CronJob installed, create a Job:
 
 ```bash
 JOB="keycloak-backup-$(date -u +%Y%m%d%H%M%S)"
@@ -659,21 +645,17 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" logs "job/$JOB" -c backup \
 jq -e '.snapshotID | test("^[a-f0-9]{64}$")' "$INSTALL_DIR/backup-result.json"
 ```
 
-Check Job success and the final JSON receipt for the installation, application/PVC/execution, database, repository, full snapshot and package/images. Success includes dump validation and readback of that published point.
+Check Job success and the final JSON receipt for the installation, application/PVC/execution, database, repository, full snapshot and package/images. Success includes dump validation and readback.
 
-Defaults are daily `0 2 * * *` in `UTC`. `services.<instance>.backup.suspend: true` stops schedules, not admitted Jobs. `backup.enabled: false` removes the schedule, not admitted work. Whole-application stopped intent prevents capture admission and never wakes the database for backup. Capture with Keycloak at zero requires `spec.running: true`.
+Suspending backups stops scheduling; disabling them removes the schedule. Neither cancels Jobs already admitted. Whole-application stop prevents new capture and never starts PostgreSQL for backup.
 
-Each worker phase has a 25-minute deadline. A Job permits at most one retained publication followed by one fresh capture/publication, with a 55-minute deadline covering both phases and termination. Whole-stop drains already admitted work, so its wait allows 60 minutes; unavailable termination remains unconfirmed. A client timeout does not cancel execution. Inspect failed Jobs and logs before another operation; interrupted publication is not a completed backup. Never unlock until its execution is known to have ended.
+A capture Job allows 55 minutes for retained publication, fresh capture/publication and termination. The [worker design](DESIGN.md#capture-and-publication) explains the deadlines. A client timeout does not cancel the Job. Inspect failures and logs before retrying; an interrupted publication is not a usable point. Never unlock while that execution may still be running.
 
-Backup failure does not stop a healthy application. A complete capture whose publication failed remains on the dedicated `keycloak-capture` PVC. The next admitted backup first publishes retained complete work, then captures current database state; its successful receipt confirms current capture, not merely an old retry. Capacity derives from `database.size`; include database storage plus temporary capture/Restic workspace in planning. Stop/uninstall preserves both claims. Monitoring, independent replication, retention and destructive maintenance belong to the backup operator.
+Backup failure does not stop a healthy application. If publication fails after a complete capture, the `keycloak-capture` PVC retains it. The next backup publishes it before capturing current state; its final receipt is for the new capture. Stop and uninstall preserve both database and capture claims. The backup operator owns monitoring, independent replication, retention and destructive maintenance.
 
 ## Recover or replace a deployment
 
-Follow the [recovery and replacement runbook](RECOVERY.md) for reconstruction on independent storage, replacement and supported replacement upgrades. It includes source retirement, restored-state acceptance, a new backup and bounded return to the source.
-
-Recovery preserves native Keycloak session behavior; it does not force logout or advance realm revocation cutoffs. Authentication and authorization state comes from the selected backup, so later session revocations, password changes, account disablements and permission changes may be lost. For security-incident recovery, reconcile affected identities and access before opening service. Private startup, verified reconstruction and source retirement remain required.
-
-On a shared cluster, every remaining controller must support the installed CRD; otherwise use a new target cluster.
+Use the [recovery and replacement runbook](RECOVERY.md) to reconstruct on independent storage after source loss, for planned replacement or for a supported package upgrade. Do not change the package on the existing storage.
 
 ## Troubleshooting and operations
 
@@ -687,15 +669,18 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" logs statefulset/keycloak-db --tail=8
 kubectl --context "$KUBE_CONTEXT" -n "$NS" logs deployment/keycloak -c keycloak --tail=80
 ```
 
-Check `status.operation`, current-generation conditions and Job logs (`-c recovery` or `-c backup`). `status.observedGeneration` means examined, not achieved; the condition must be true for the current `metadata.generation`. `Ready` covers intended running/access, `Stopped` confirms the complete owned application has stopped, and `Quiescent` describes the native-work boundary. Keycloak-only zero replicas must not be reported as whole-application Stopped.
+Check `status.operation`, Job logs (`-c recovery` or `-c backup`) and conditions. A true condition must match the current `metadata.generation`; `status.observedGeneration` alone only means the controller examined it. `Ready` covers intended running and access; `Stopped` confirms the whole owned application stopped; `Quiescent` reports that native work drained. Zero Keycloak replicas alone are not Stopped.
 
-`ObservationUnavailable` reports a management API authorization, transport or availability failure. Already admitted execution retains its running authority; dependent reconciliation waits for access to recover. `Ready=False` means current reconciliation is unconfirmed, not that the running service was withdrawn. Restore that access and check useful service behavior. A confirmed invalid configuration or failed native transition is a different failure boundary, and an unobserved stop remains unconfirmed.
+`ObservationUnavailable` reports a Kubernetes API authorization, transport or availability failure. Already admitted execution and access remain in place; `Ready=False` means reconciliation is unconfirmed. Restore observation and check useful service behavior. An unobserved stop is not confirmed, and confirmed invalid configuration or native failure is a separate case.
 
-`BackupConfigurationRefused` means backup resources could not be created, updated or removed. `Ready=False` and `Degraded=True` report the unapplied configuration without stopping an otherwise healthy application. Inspect the reported cause and `kubectl --context "$KUBE_CONTEXT" -n "$NS" get cronjob/keycloak-backup -o yaml`; a failed update or removal can leave the previous schedule active. Correct the cause, then verify the actual schedule and current-generation readiness. This is not a backup publication failure: publication status belongs to the backup Job and its receipt. A simultaneous native failure retains its own refusal reason and stop boundary.
+`BackupConfigurationRefused` reports a failed backup resource change. `Ready=False` and `Degraded=True` do not mean a healthy application was stopped. Inspect the cause and `kubectl --context "$KUBE_CONTEXT" -n "$NS" get cronjob/keycloak-backup -o yaml`; the previous schedule may still be active. After correction, verify the live schedule and current-generation readiness. Publication failures belong to the backup Job and its receipt; a simultaneous native failure retains its own refusal reason.
 
-A client timeout does not cancel work. Failed transitions remain isolated across restarts; do not clear failed-state markers or roll software back to force progress. Keep diagnostics and verified inputs, then recover on independent empty storage.
+A timeout does not cancel work. Failed transitions remain isolated across restarts. Keep diagnostics and verified inputs, then [recover on independent empty storage](RECOVERY.md#failure-and-bounded-return-to-the-source); do not clear failure markers or roll back software to force startup.
 
-For TLS failures check the configured Secret and its certificate hostname, chain and validity; for DNS-01 issuance check the separate cert-manager Certificate and DNS solver events. For maintenance denying an administrator, check the ingress client address, not a wider allowlist. For an unwritable Helm cache, set `HELM_CACHE_HOME="$INSTALL_DIR/helm-cache"`. For image acquisition failures, check the pinned digest and registry access.
+- TLS: check the configured Secret, certificate hostname, chain and validity. For DNS-01 issuance, inspect the cert-manager Certificate and solver events.
+- Restricted access: check the ingress client address rather than widening the allowlist.
+- Helm cache: if unwritable, set `HELM_CACHE_HOME="$INSTALL_DIR/helm-cache"`.
+- Image acquisition: check the pinned digest and registry access.
 
 ## Removal
 
@@ -713,7 +698,7 @@ export DNS_HOST="$KC_HOST"
 export KUBE_CONTEXT NS TLS_SECRET
 ```
 
-Keep these shell inputs through finalization and [DNS and infrastructure cleanup](#dns-and-infrastructure-cleanup). If the source is already absent or unavailable, do not restart it or use replacement settings to reconstruct these bindings. Use independently retained verified hostname/TLS bindings and inspect the exact provider assignments through Base's cleanup owners instead; stop if their identity or ownership cannot be established. Unavailable source access does not authorize the live uninstall commands below.
+Keep these inputs through finalization and [DNS and infrastructure cleanup](#dns-and-infrastructure-cleanup). If the source is absent or unavailable, skip live uninstall commands. Do not restart it for cleanup. Use independently retained hostname and TLS bindings and Base's provider checks; stop if identity or ownership is uncertain.
 
 ### Stop application work
 
@@ -738,11 +723,13 @@ helm uninstall "$RELEASE" --kube-context "$KUBE_CONTEXT" -n "$NS" --wait --timeo
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get pvc,secrets
 ```
 
-Uninstall retains `keycloak-db`, `keycloak-capture` and the shared CRD. A new CR cannot adopt their prior binding; uninstall is not reinstall. Delete identified data/PVCs or Secrets only under the retention decision, including complete captures awaiting publication. Namespace deletion destroys retained PVCs and Secrets. Do not delete the shared CRD as application cleanup.
+Uninstall retains `keycloak-db`, `keycloak-capture` and the shared CRD. A new CR cannot adopt the old volume bindings. Delete Secrets or data, including captures awaiting publication, only under the retention decision. Deleting the namespace destroys its retained PVCs and Secrets. Never delete the shared CRD as application cleanup.
 
 ### Release a retired slot for reuse
 
-Retaining its data leaves the slot occupied: choose another empty slot or target cluster. Release it only after verified retirement, independent retention of required history/keys/inputs and an explicit decision to destroy that placement's remaining data and remove its installation bindings. Retain the pre-removal installation record with the encrypted custody so old input references remain recoverable. Inspect deployment-owned protected inputs and their consumers; rebind any continuing consumer before release. The block refuses to remove owned inputs with remaining consumers. It removes inventory bindings, not encrypted entries or retained history. Complete [DNS and certificate cleanup](#dns-and-infrastructure-cleanup) while its retained deployment context and namespace still exist, before the deletion block below. Inspect every namespace resource; do not delete a namespace containing unrelated work.
+Retained data keeps the slot occupied; use another empty slot or cluster. Release the slot only after verified retirement, independent retention of required history, keys and inputs, and explicit authorization to destroy its remaining data and remove its installation bindings.
+
+Keep the pre-removal installation record with the encrypted inputs. Rebind continuing consumers of deployment-owned inputs before release; the block refuses remaining consumers and removes only inventory bindings, not encrypted entries or retained history. Complete [DNS and certificate cleanup](#dns-and-infrastructure-cleanup) before deleting the namespace. Inspect all its resources; do not delete a namespace containing unrelated work.
 
 For the documented `local-path`/Delete storage profile, after uninstall:
 
@@ -770,19 +757,19 @@ cd "$WORK_DIR/clusters/$CLUSTER_ID"
 }
 ```
 
-The next prompt clears retired deployment context. Keep encrypted inputs, the pre-removal installation record and receipts according to retention; package entries and the logical service remain unchanged for other placements. Other storage reclaim policies require their storage owner's disposition before reuse. Creation still uses native `create` and rejects any occupied namespace or CR; this procedure never overwrites a slot merely because its color is next.
+The next prompt clears the retired deployment context. Keep encrypted inputs, the pre-removal record and receipts as required by retention. The logical service and package entries remain for other placements. For other storage reclaim policies, follow the storage owner's disposition before reuse. A new installation still refuses an occupied namespace or CR.
 
 ### DNS and infrastructure cleanup
 
-For permanent retirement, use the installed-placement inputs captured before uninstall above, or independently retained verified bindings for an already absent source. Missing inputs block cleanup; do not reconstruct them from current shared service settings or live DNS that may now point to a replacement.
+Use the installed placement's retained hostname and TLS binding, not current shared service settings or DNS. Missing verified bindings block cleanup.
 
-Before namespace deletion, follow Base's [application certificate removal](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#remove-application-certificate). Keep cert-manager, issuer, webhook and keys available until its challenge-cleanup checks pass. Retain a certificate/Secret still used by a replacement. For the selected `KC_HOST`, follow [Remove unused service DNS assignments](https://github.com/bartlapp/base-k3s/blob/main/README.md#remove-unused-service-dns-assignments); keep a name moved to a replacement, and remove only inspected exclusively owned provider values with provider and authoritative/public absence verified.
+Before namespace deletion, follow Base's [application certificate removal](https://github.com/bartlapp/base-k3s/blob/main/docs/k3s.md#remove-application-certificate), preserving renewal for any continuing consumer. Then follow [Remove unused service DNS assignments](https://github.com/bartlapp/base-k3s/blob/main/README.md#remove-unused-service-dns-assignments). Keep the hostname moved to a replacement. Remove only inspected, exclusively owned assignments and verify absence with the provider and authoritative and public DNS.
 
-Application removal leaves the cluster and its charges intact. For authorized cluster disposal, follow [Base's removal procedure](https://github.com/bartlapp/base-k3s/blob/main/README.md#remove-the-selected-cluster). Keep shared infrastructure and external backup repositories.
+Uninstall does not remove the cluster or stop its charges. For authorized disposal, follow [Base's removal procedure](https://github.com/bartlapp/base-k3s/blob/main/README.md#remove-the-selected-cluster). Keep shared infrastructure and external backup repositories.
 
 ## Helm inputs and connections
 
-The complete static package interface is [interface.schema.json](chart/interface.schema.json), with static defaults in [the chart helpers](chart/templates/_helpers.tpl). Omission restores static defaults/derivation, maps merge by key, lists replace, and explicit false remains effective. Unknown fields under the selected service fail; unrelated services and resource metadata remain untouched. Runtime `spec.running` (creation default true) and `spec.application.replicas` (creation default 1) belong only to the v1alpha2 CR, never Helm values.
+See [the static schema](chart/interface.schema.json) and [chart defaults](chart/templates/_helpers.tpl). Omission restores defaults or derived values. Maps merge by key, lists replace and explicit `false` remains effective. Unknown selected service fields fail validation; unrelated services and resource metadata are untouched. Runtime `spec.running` and `spec.application.replicas` belong only to the `v1alpha2` CR.
 
 | Input under `services.<instance>`                               | Default or purpose                                                                                           |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -811,8 +798,17 @@ helm template "$RELEASE" "$CHART" --namespace "$NS" -f "$VALUES" \
   --show-only templates/connections.yaml
 ```
 
-They expose `services.<instance>.endpoints.https` (URL, hostname, ingress class/controller namespace and enabled flag), `services.<instance>.oidc.issuer`, `backup.requests.<instance>` and `credentials.requirements/bindings.<instance>.<role>`. Requirements name keys, credential sources and required operations; bindings name actual namespace-local Secrets. Roles are database, databaseAdmin, bootstrapAdmin, backupReader, backupWriter and tls. Database requires username/password/database; administrator roles require username/password; backup roles require password/username/restPassword and optional ca.crt; TLS uses standard TLS keys from external or recovered material. The hostname and TLS Secret binding remain available when ingress is disabled.
+The output declares HTTPS and OIDC endpoints, `backup.requests.<instance>` and `credentials.requirements/bindings.<instance>.<role>`. Requirements name the keys, source and operation; bindings name the actual namespace-local Secret. The hostname and TLS binding remain available when ingress is disabled.
 
-For composed backup, `backup.endpoint` selects a matching `resolved.backup.bindings.<instance>` with enabled/endpoint/repository/readerSecret/writerSecret. Explicit service Secret references win; contradictory destinations fail and explicit disablement wins. Refresh calculated bindings when choices change. Connection rendering ignores `resolved`, emits no deployment resources and creates no credentials, realm, client or repository. Native Keycloak administration must create/select the advertised realm and each consumer's actual client/callback configuration without resetting retained permissions.
+| Credential role                   | Required keys                                                     |
+| --------------------------------- | ----------------------------------------------------------------- |
+| `database`                        | `username`, `password`, `database`                                |
+| `databaseAdmin`, `bootstrapAdmin` | `username`, `password`                                            |
+| `backupReader`, `backupWriter`    | `password`, `username`, `restPassword`; optional `ca.crt`         |
+| `tls`                             | Standard TLS keys from supplied or recovered certificate material |
+
+For composed backup, `backup.endpoint` selects `resolved.backup.bindings.<instance>` (`enabled`, `endpoint`, `repository`, `readerSecret`, `writerSecret`). Explicit service Secret names take precedence. Contradictory destinations fail; explicit disablement wins. Refresh the binding when provider choices change.
+
+Connection rendering ignores `resolved` and creates no resources, credentials, repository, realm or client. Use native Keycloak administration to configure the actual realm, clients and callbacks without resetting retained permissions.
 
 Original code and configuration are licensed under Apache-2.0; original documentation under CC-BY-4.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Upstream components retain their own licenses.
