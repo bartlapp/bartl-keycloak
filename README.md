@@ -15,9 +15,9 @@ This procedure requires `keycloak.bartl.sh/v1alpha2` and a chart that consumes a
 
 ## Prerequisites
 
-Use workstation Bash with the [operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#check-the-workstation). Run the commands on the workstation unless a step names another location.
+Use workstation Bash with the [operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#check-the-workstation). Run the commands on the workstation unless a step names another location.
 
-Start with a cluster prepared through the [K3s base installation](https://github.com/bartlapp/base-k3s/blob/main/README.md), or prepare [supplied access to a compatible cluster](https://github.com/bartlapp/bartl-app/blob/main/docs/installation-access.md#use-supplied-cluster-access).
+Start with a cluster prepared through the [K3s base installation](https://github.com/bartlapp/base-k3s/blob/main/README.md), or prepare [supplied access to a compatible cluster](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#use-supplied-cluster-access).
 
 The supplied cluster must provide a default persistent StorageClass, Traefik with its Middleware CRD, preserved client source addresses and enforced NetworkPolicy. Prepare the configured Kubernetes TLS Secret before installation, through separate certificate issuance or a supplied certificate and key as described below. Supplied certificates do not require cert-manager. Ensure capacity for the configured database volume, an equally sized capture volume and application/worker resources before installation. Recovery also requires the [target isolation prerequisites](RECOVERY.md#3-prepare-independent-target-access-storage-and-credentials).
 
@@ -273,9 +273,9 @@ fi
 SECRET_FORMAT=hex
 ```
 
-With these six `INPUT_*` variables already selected, follow [Retain a protected input](https://github.com/bartlapp/bartl-app/blob/main/docs/installation-access.md#retain-a-protected-input), skipping its generic selection prompts. Validate and retain the binding before generating or importing. For a genuinely new password run its [Generate a genuinely new secret](https://github.com/bartlapp/bartl-app/blob/main/docs/installation-access.md#generate-a-genuinely-new-secret) block. For an existing supplied password file, use [Import an existing protected file](https://github.com/bartlapp/bartl-app/blob/main/docs/installation-access.md#import-an-existing-protected-file) instead. If custody already exists, never regenerate: retrieve the retained value.
+With these six `INPUT_*` variables already selected, follow [Retain a protected input](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#retain-a-protected-input), skipping its generic selection prompts. Validate and retain the binding before generating or importing. For a genuinely new password run its [Generate a genuinely new secret](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#generate-a-genuinely-new-secret) block. For an existing supplied password file, use [Import an existing protected file](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#import-an-existing-protected-file) instead. If custody already exists, never regenerate: retrieve the retained value.
 
-After exact encrypted readback, [retrieve the selected protected input](https://github.com/bartlapp/bartl-app/blob/main/docs/installation-access.md#retrieve-protected-inputs) with `REQUIRED_INPUTS=("$INPUT_ID")` and `INPUT="$INPUT_ID"`. This creates or verifies `INPUT_FILE` as a runtime copy. Return here, select the next required role, and repeat. Keep every encrypted entry and binding independently available before continuing.
+After exact encrypted readback, [retrieve the selected protected input](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#retrieve-protected-inputs) with `REQUIRED_INPUTS=("$INPUT_ID")` and `INPUT="$INPUT_ID"`. This creates or verifies `INPUT_FILE` as a runtime copy. Return here, select the next required role, and repeat. Keep every encrypted entry and binding independently available before continuing.
 
 For standalone operation without `pass`, supply independently retained passwords at the same paths, or generate genuinely new ones with native tools below. Set the roles to only `database database-admin` for recovery. Existing password files are never overwritten; retain and verify independently retrievable copies before use:
 
