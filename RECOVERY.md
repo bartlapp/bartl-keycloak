@@ -353,7 +353,7 @@ Keep both sets of protected inputs independently available through acceptance an
 
 #### 4. Route DNS, install and inspect reconstruction
 
-This sequence verifies production DNS before target installation, moving the hostname if the address changes. Confirm source isolation before using that route. The [application contract](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#inputs-and-authorization) does not require proof of predecessor exclusion for reconstruction on a genuinely isolated target. This runbook does not provide a separate isolated-install sequence when production DNS or source isolation is unresolved.
+This sequence verifies production DNS before target installation, moving the hostname if the address changes. Confirm source isolation before using that route. The [application contract](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#service-recovery-and-activation) does not require proof of predecessor exclusion for reconstruction on a genuinely isolated target. This runbook does not provide a separate isolated-install sequence when production DNS or source isolation is unresolved.
 
 Discover the target ingress address:
 
